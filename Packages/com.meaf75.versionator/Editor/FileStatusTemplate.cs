@@ -4,177 +4,171 @@ using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
 
-namespace Versionator.Editor {
-	public static class FileStatusTemplate
-	{
-		private struct Elements
-		{
-			public Label labelFilePath;
-			public Label labelFileStatus;
-			public Toggle toggleFileStatus;
-			public Button buttonResolveMerge;
-		}
+namespace Versionator.Editor
+{
+    public static class FileStatusTemplate
+    {
+        private struct Elements
+        {
+            public Label labelFilePath;
+            public Label labelFileStatus;
+            public Toggle toggleFileStatus;
+            public Button buttonResolveMerge;
+        }
 
-		public struct BindProperties
-		{
-			public VisualElement Target;
-			public int Idx;
-			public GitFileStatus gitFileStatus;
-			public Action<ChangeEvent<bool>> OnClickToogleFile;
-			public Action<int> OnClickShowInExplorer;
-			public Action<DropdownMenuAction> OnClickPingFile;
-			public Action<DropdownMenuAction> OnClickRevertFiles;
-			public Action<int> OnClickResolveMergeError;
-		}
+        public struct BindProperties
+        {
+            public VisualElement Target;
+            public int Idx;
+            public GitFileStatus gitFileStatus;
+            public Action<ChangeEvent<bool>> OnClickToogleFile;
+            public Action<int> OnClickShowInExplorer;
+            public Action<DropdownMenuAction> OnClickPingFile;
+            public Action<DropdownMenuAction> OnClickRevertFiles;
+            public Action<int> OnClickResolveMergeError;
+        }
 
-		private static class StyleSheet
-		{
-			public const string HIDE = "hide";
-		}
+        private static class StyleSheet
+        {
+            public const string HIDE = "hide";
+        }
 
-		private static VisualTreeAsset template;
-		private static Dictionary<VisualElement, EventCallback<ChangeEvent<bool>>> registeredElements;
-		private static Dictionary<VisualElement, EventCallback<ClickEvent>> registeredResolveButtonCallbacks;
-		private static Dictionary<VisualElement, IManipulator> registeredRightClickManipulators;
+        private static VisualTreeAsset template;
+        private static Dictionary<VisualElement, EventCallback<ChangeEvent<bool>>> registeredElements;
+        private static Dictionary<VisualElement, EventCallback<ClickEvent>> registeredResolveButtonCallbacks;
+        private static Dictionary<VisualElement, IManipulator> registeredRightClickManipulators;
 
-		/// <summary> Return elements from a FileStatusItem.uxml template </summary>
-		private static void Cast(VisualElement _visualElement, out Elements elements)
-		{
-			elements.labelFilePath = _visualElement.Q<Label>("file-path");
-			elements.labelFileStatus = _visualElement.Q<Label>("status-label");
-			elements.toggleFileStatus = _visualElement.Q<Toggle>("toggle-file-status");
-			elements.buttonResolveMerge = _visualElement.Q<Button>("button-resolve-merge");
-		}
+        private static void Cast(VisualElement visualElement, out Elements elements)
+        {
+            elements.labelFilePath = visualElement.Q<Label>("file-path");
+            elements.labelFileStatus = visualElement.Q<Label>("status-label");
+            elements.toggleFileStatus = visualElement.Q<Toggle>("toggle-file-status");
+            elements.buttonResolveMerge = visualElement.Q<Button>("button-resolve-merge");
+        }
 
-		/// <summary> UIElements → ListView → MakeItem </summary>
-		/// <returns></returns>
-		public static TemplateContainer MakeItem()
-		{
-			var element = GetTemplate().CloneTree();
-			return element;
-		}
+        public static TemplateContainer MakeItem()
+        {
+            return GetTemplate().CloneTree();
+        }
 
-		/// <summary> Set corresponding values for given visual element </summary>
-		/// <param name="bindProperties">element of the ListView</param>
-		public static void BindItem(BindProperties bindProperties)
-		{
-			if (registeredElements == null)
-				registeredElements = new Dictionary<VisualElement, EventCallback<ChangeEvent<bool>>>();
+        public static void BindItem(BindProperties bindProperties)
+        {
+            registeredElements ??= new Dictionary<VisualElement, EventCallback<ChangeEvent<bool>>>();
+            registeredResolveButtonCallbacks ??= new Dictionary<VisualElement, EventCallback<ClickEvent>>();
+            registeredRightClickManipulators ??= new Dictionary<VisualElement, IManipulator>();
 
-			if (registeredResolveButtonCallbacks == null)
-				registeredResolveButtonCallbacks = new Dictionary<VisualElement, EventCallback<ClickEvent>>();
+            Cast(bindProperties.Target, out var elements);
 
-			if (registeredRightClickManipulators == null)
-				registeredRightClickManipulators = new Dictionary<VisualElement, IManipulator>();
+            var status = (bindProperties.gitFileStatus.statusName ?? "").Split(';');
 
-			// Get visual elements of FileStatusItem.uxml template	
-			Cast(bindProperties.Target, out var elements);
+            HandleRightClick(bindProperties);
 
-			var status = bindProperties.gitFileStatus.statusName.Split(";");
+            void Callback(ChangeEvent<bool> evt)
+            {
+                bindProperties.OnClickToogleFile?.Invoke(evt);
+            }
 
-			
-			HandleRightClick(bindProperties);
+            if (registeredElements.TryGetValue(bindProperties.Target, out var prevToggleCb))
+                elements.toggleFileStatus.UnregisterValueChangedCallback(prevToggleCb);
 
-			void Callback(ChangeEvent<bool> evt)
-			{
-				bindProperties.OnClickToogleFile.Invoke(evt);
-			}
+            // Fixed bug: was unregistering from registeredElements instead of registeredResolveButtonCallbacks
+            if (registeredResolveButtonCallbacks.TryGetValue(bindProperties.Target, out var prevResolveCb))
+            {
+                elements.buttonResolveMerge.UnregisterCallback(prevResolveCb);
+                registeredResolveButtonCallbacks.Remove(bindProperties.Target);
+            }
 
-			// Remove callback from element
-			if (registeredElements.ContainsKey(bindProperties.Target))
-			{
-				elements.toggleFileStatus.UnregisterValueChangedCallback(registeredElements[bindProperties.Target]);
-			}
+            registeredElements[bindProperties.Target] = Callback;
+            elements.toggleFileStatus.RegisterValueChangedCallback(Callback);
+            elements.toggleFileStatus.SetValueWithoutNotify(bindProperties.gitFileStatus.isSelected);
 
-			if (registeredResolveButtonCallbacks.ContainsKey(bindProperties.Target))
-			{
-				elements.buttonResolveMerge.UnregisterCallback(registeredElements[bindProperties.Target]);
-				registeredResolveButtonCallbacks.Remove(bindProperties.Target);
-			}
+            elements.labelFilePath.text = bindProperties.gitFileStatus.path;
+            elements.labelFilePath.tooltip = bindProperties.gitFileStatus.path;
+            elements.labelFileStatus.text = status[0];
+            elements.labelFileStatus.tooltip = status.Length > 1 ? status[1] : bindProperties.gitFileStatus.trackedPathStatus;
 
-			// Store reference of registered callbacks
-			registeredElements[bindProperties.Target] = Callback;
-			elements.toggleFileStatus.RegisterValueChangedCallback(Callback);
-			elements.toggleFileStatus.SetValueWithoutNotify(bindProperties.gitFileStatus.isSelected);
+            var borderColor = new StyleColor(Color.Lerp(bindProperties.gitFileStatus.statusColor, Color.black, 0.55f));
+            elements.labelFileStatus.style.backgroundColor = new StyleColor(bindProperties.gitFileStatus.statusColor);
+            elements.labelFileStatus.style.color = Color.white;
+            elements.labelFileStatus.style.borderBottomColor = borderColor;
+            elements.labelFileStatus.style.borderRightColor = borderColor;
+            elements.labelFileStatus.style.borderTopLeftRadius = 3;
+            elements.labelFileStatus.style.borderTopRightRadius = 3;
+            elements.labelFileStatus.style.borderBottomLeftRadius = 3;
+            elements.labelFileStatus.style.borderBottomRightRadius = 3;
+            elements.labelFileStatus.style.paddingLeft = 4;
+            elements.labelFileStatus.style.paddingRight = 4;
 
-			elements.labelFilePath.text = bindProperties.gitFileStatus.path;
-			elements.labelFileStatus.text = status[0];
-			elements.labelFileStatus.tooltip = status.Length > 1 ? status[1] : bindProperties.gitFileStatus.trackedPathStatus;
+            if (bindProperties.gitFileStatus.isMergeError)
+            {
+                void OnClickResolve(ClickEvent evt)
+                {
+                    bindProperties.OnClickResolveMergeError?.Invoke(bindProperties.Idx);
+                }
 
-			var borderColor = new StyleColor(Color.Lerp(bindProperties.gitFileStatus.statusColor, Color.black, .7f));
+                elements.buttonResolveMerge.RemoveFromClassList(StyleSheet.HIDE);
+                elements.buttonResolveMerge.RegisterCallback<ClickEvent>(OnClickResolve);
+                registeredResolveButtonCallbacks[bindProperties.Target] = OnClickResolve;
+            }
+            else
+            {
+                elements.buttonResolveMerge.AddToClassList(StyleSheet.HIDE);
+            }
+        }
 
-			elements.labelFileStatus.style.backgroundColor = new StyleColor(bindProperties.gitFileStatus.statusColor);
-			elements.labelFileStatus.style.borderBottomColor = borderColor;
-			elements.labelFileStatus.style.borderRightColor = borderColor;
+        private static VisualTreeAsset GetTemplate()
+        {
+            if (!template)
+                template = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>($"{Versionator.pluginPath}/Templates/{nameof(FileStatusTemplate)}.uxml");
 
-			if (bindProperties.gitFileStatus.isMergeError)
-			{
+            return template;
+        }
 
-				void OnClickResolve(ClickEvent evt)
-				{
-					bindProperties.OnClickResolveMergeError.Invoke(bindProperties.Idx);
-				};
+        private static void HandleRightClick(BindProperties bindProperties)
+        {
+            int idx = bindProperties.Idx;
 
-				elements.buttonResolveMerge.RemoveFromClassList(StyleSheet.HIDE);
-				elements.buttonResolveMerge.RegisterCallback<ClickEvent>(OnClickResolve);
-				registeredResolveButtonCallbacks.Add(bindProperties.Target, OnClickResolve);
-			}
-			else
-				elements.buttonResolveMerge.AddToClassList(StyleSheet.HIDE);
-		}
+            void OnClickShowInExplorer(DropdownMenuAction _)
+            {
+                bindProperties.OnClickShowInExplorer?.Invoke(idx);
+            }
 
-		private static VisualTreeAsset GetTemplate()
-		{
-			if (!template)
-				template = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>($"{Versionator.pluginPath}/Templates/{nameof(FileStatusTemplate)}.uxml");
+            void OpenDiffWindowForFile(DropdownMenuAction _)
+            {
+                if (idx < 0 || idx >= Versionator.filesStatus.Count)
+                    return;
 
-			return template;
-		}
+                var windowDiff = ScriptableObject.CreateInstance<VersionatorDiffWindow>();
+                windowDiff.titleContent = new GUIContent($"Diff — {Versionator.filesStatus[idx].path}");
+                windowDiff.OpenForFile(Versionator.filesStatus[idx]);
+                windowDiff.Show();
+            }
 
+            void MenuBuilder(ContextualMenuPopulateEvent evtMenu)
+            {
+                if (idx < 0 || idx >= Versionator.filesStatus.Count)
+                    return;
 
-		/// <summary> Open context menu </summary>
-		/// <param name="bindProperties"></param>
-		private static void HandleRightClick(BindProperties bindProperties)
-		{
+                var activeActionState = Versionator.filesStatus[idx].statusType == StatusType.DELETED
+                    ? DropdownMenuAction.Status.Disabled
+                    : DropdownMenuAction.Status.Normal;
 
-			int idx = bindProperties.Idx;
+                evtMenu.menu.AppendAction("Show in Explorer", OnClickShowInExplorer, _ => activeActionState, idx);
+                evtMenu.menu.AppendAction("View Changes (Diff)", OpenDiffWindowForFile, _ => activeActionState, idx);
+                evtMenu.menu.AppendAction("Ping in Project", bindProperties.OnClickPingFile, _ => activeActionState, idx);
+                evtMenu.menu.AppendSeparator();
+                evtMenu.menu.AppendAction("Revert...", bindProperties.OnClickRevertFiles, _ => DropdownMenuAction.Status.Normal, idx);
+            }
 
-			void OnClickShowInExplorer(DropdownMenuAction _)
-			{
-				bindProperties.OnClickShowInExplorer.Invoke(idx);
-			}
+            if (registeredRightClickManipulators.TryGetValue(bindProperties.Target, out var prevManipulator))
+            {
+                bindProperties.Target.RemoveManipulator(prevManipulator);
+                registeredRightClickManipulators.Remove(bindProperties.Target);
+            }
 
-			void OpenDiffWindowForFile(DropdownMenuAction _)
-			{
-				var windowDiff = ScriptableObject.CreateInstance<VersionatorDiffWindow>();
-				windowDiff.titleContent = new GUIContent($"Viewing {Versionator.filesStatus[idx].path}");
-				windowDiff.OpenForFile(Versionator.filesStatus[idx]);
-
-				windowDiff.Show();
-			}
-
-			// Add a single menu item
-			void MenuBuilder(ContextualMenuPopulateEvent evtMenu) {
-				var activeActionState = Versionator.filesStatus[idx].statusType == StatusType.DELETED ? 
-						DropdownMenuAction.Status.Disabled : DropdownMenuAction.Status.Normal;
-				
-				evtMenu.menu.AppendAction("Show in explorer", OnClickShowInExplorer, _ => activeActionState, idx);
-				evtMenu.menu.AppendAction("View changes", OpenDiffWindowForFile, _ => activeActionState, idx);
-				evtMenu.menu.AppendAction("Ping file", bindProperties.OnClickPingFile, _ => activeActionState, idx);
-				evtMenu.menu.AppendAction("Revert", bindProperties.OnClickRevertFiles, _ => DropdownMenuAction.Status.Normal, idx);
-				evtMenu.menu.AppendAction("Delete", a => Debug.Log(a.userData as string), _ => activeActionState, idx);
-			}
-
-			if (registeredRightClickManipulators.ContainsKey(bindProperties.Target))
-			{
-				bindProperties.Target.RemoveManipulator(registeredRightClickManipulators[bindProperties.Target]);
-				registeredRightClickManipulators.Remove(bindProperties.Target);
-			}
-
-			var mb = new ContextualMenuManipulator(MenuBuilder);
-
-			registeredRightClickManipulators.Add(bindProperties.Target, mb);
-			bindProperties.Target.AddManipulator(mb);
-		}
-	}
+            var mb = new ContextualMenuManipulator(MenuBuilder);
+            registeredRightClickManipulators[bindProperties.Target] = mb;
+            bindProperties.Target.AddManipulator(mb);
+        }
+    }
 }

@@ -7,393 +7,417 @@ using UnityEngine.UIElements;
 
 namespace Versionator.Editor.Tabs
 {
-	public static class TabGitChangesTemplate {
+    public static class TabGitChangesTemplate
+    {
+        private static Button buttonAll;
+        private static Button buttonNone;
+        private static Button buttonPull;
+        private static Button buttonFetch;
+        private static Button buttonSave;
+        private static Button buttonCommitSelected;
+        private static Button buttonCommitAndPush;
+        private static Button buttonPushCommits;
 
-		private static Button buttonAll;
-		private static Button buttonNone;
-		private static Button buttonPull;
-		private static Button buttonFetch;
-		private static Button buttonCommitSelected;
-		private static Button buttonPushCommits;
+        private static TextField textFieldCommit;
+        private static Label labelSelectedCount;
+        private static Label labelEmptyState;
 
-		private static TextField textFieldCommit;
-		private static Label labelSelectedCount;
+        private static ListView listViewContainer;
 
-		private static ListView listViewContainer;
-	
-		private static bool isFocusedTextField;
-	
-		private static int commitsBehind;
-		private static string branchUpstream = "";
+        private static bool isFocusedTextField;
 
-		private static List<string> nonPushedCommits;
+        private static int commitsAhead;
+        private static int commitsBehind;
+        private static string branchUpstream = "";
 
-		private const string texfieldCommitId = "textfield-commit";
+        private const string TextfieldCommitId = "textfield-commit";
 
-        /// <summary> Add Visual element to given container </summary>
-        /// <param name="versionatorWindow">parent window</param>
-        /// <param name="container">where to add this visual element</param>
-        /// <returns></returns>
-        public static VisualElement RenderTemplate(VersionatorWindow versionatorWindow, VisualElement container) {
-			var UIAsset = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(
-				$"{Versionator.GetPluginPath(versionatorWindow)}/Templates/TabGitChanges.uxml");
-			var template = UIAsset.Instantiate();
-			container.Add(template);
+        public static VisualElement RenderTemplate(VersionatorWindow versionatorWindow, VisualElement container)
+        {
+            var uiAsset = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(
+                $"{Versionator.GetPluginPath(versionatorWindow)}/Templates/TabGitChanges.uxml");
+            var template = uiAsset.Instantiate();
+            container.Add(template);
 
-			LoadData();
-		
-			RegisterElements(template);
-			SetupTemplateElements(template);
-			UpdateElementsBySelections();
+            LoadData();
+            RegisterElements(template);
+            SetupTemplateElements(template);
+            UpdateElementsBySelections();
 
-			return template;
-		}
+            return template;
+        }
 
-		/// <summary> Load required data to render this visual element </summary>
-		private static void LoadData() {
-			// Commits behind
-			var statusBranchExec = Versionator.ExecuteProcessTerminal( "status -b --porcelain=v2", "git");
-			var statusOutputLines = statusBranchExec.result.Split("\n");
+        private static void LoadData()
+        {
+            // Always reset before parsing (fixes stale Pull/Push counts)
+            commitsAhead = 0;
+            commitsBehind = 0;
+            branchUpstream = "";
 
-			foreach (var statusOutputLine in statusOutputLines) {
-				if (statusOutputLine.Contains("branch.ab")) {
-					var parts = statusOutputLine.Split(" ");
-					commitsBehind = int.Parse(parts[3][1..]);
-				}
-			
-				if (statusOutputLine.Contains("branch.upstream")) {
-					var parts = statusOutputLine.Split(" ");
-					branchUpstream = parts[2];
-				}
-			}
-		
-			// Get non pushed commits
-			var nonPushedCommitsExec = Versionator.ExecuteProcessTerminal($"log {Versionator.currentBranchName} --not --remotes --oneline", "git");
-			var localCommits = nonPushedCommitsExec.result.Split("\n");
-            
-			// Fill non pushed commits
-			nonPushedCommits = new List<string>();
+            if (Versionator.isDetachedHead)
+                return;
 
-			foreach (var commit in localCommits) {
-				if(string.IsNullOrEmpty(commit))
-					continue;
-            
-				nonPushedCommits.Add(commit);
-			}
-		}
-	
-		/// <summary> Query and set the elements of this Visual Element </summary>
-		/// <param name="root">container of the queried elements</param>
-		private static void RegisterElements(VisualElement root) {
-			textFieldCommit = root.Q<TextField>(texfieldCommitId);
-			labelSelectedCount = root.Q<Label>("label-selected-count");
-			buttonAll = root.Q<Button>("button-all");
-			buttonNone = root.Q<Button>("button-none");
-			labelSelectedCount = root.Q<Label>("label-selected-count");
-			buttonPushCommits = root.Q<Button>("button-push-staged");
-			buttonCommitSelected = root.Q<Button>("button-commit");
-			buttonPull = root.Q<Button>("button-pull");
-			buttonFetch = root.Q<Button>("button-fetch");
-			listViewContainer = root.Q<ListView>("files-status-container");
-		}
+            var ab = Versionator.GetAheadBehind();
+            commitsAhead = ab.ahead;
+            commitsBehind = ab.behind;
+            branchUpstream = ab.upstream;
+        }
 
-		/// <summary> Set data of the window and bind callbacks for each Visual element </summary>
-		/// <param name="container">container of the queried elements</param>
-		private static void SetupTemplateElements(VisualElement container) {
-			buttonAll.RegisterCallback<ClickEvent>(_ => SelectAllListElements(true));
-			buttonNone.RegisterCallback<ClickEvent>(_ => SelectAllListElements(false));
-			buttonPull.RegisterCallback<ClickEvent>(_ => OnPressPull());
-			buttonFetch.RegisterCallback<ClickEvent>(_ => OnPressFetch());
-			buttonCommitSelected.RegisterCallback<ClickEvent>(_ => OnPressCommitSelected());
-			buttonPushCommits.RegisterCallback<ClickEvent>(_ => PushCommits());
+        private static void RegisterElements(VisualElement root)
+        {
+            textFieldCommit = root.Q<TextField>(TextfieldCommitId);
+            labelSelectedCount = root.Q<Label>("label-selected-count");
+            labelEmptyState = root.Q<Label>("label-empty-state");
+            buttonAll = root.Q<Button>("button-all");
+            buttonNone = root.Q<Button>("button-none");
+            buttonSave = root.Q<Button>("button-save");
+            buttonPushCommits = root.Q<Button>("button-push-staged");
+            buttonCommitSelected = root.Q<Button>("button-commit");
+            buttonCommitAndPush = root.Q<Button>("button-commit-push");
+            buttonPull = root.Q<Button>("button-pull");
+            buttonFetch = root.Q<Button>("button-fetch");
+            listViewContainer = root.Q<ListView>("files-status-container");
+        }
 
-			textFieldCommit.RegisterCallback<FocusInEvent>(_ => isFocusedTextField = true);
-			textFieldCommit.RegisterCallback<FocusOutEvent>(_ => isFocusedTextField = false);
+        private static void SetupTemplateElements(VisualElement container)
+        {
+            buttonAll?.RegisterCallback<ClickEvent>(_ => SelectAllListElements(true));
+            buttonNone?.RegisterCallback<ClickEvent>(_ => SelectAllListElements(false));
+            buttonSave?.RegisterCallback<ClickEvent>(_ => OnPressSaveAndRefresh());
+            buttonPull?.RegisterCallback<ClickEvent>(_ => OnPressPull());
+            buttonFetch?.RegisterCallback<ClickEvent>(_ => OnPressFetch());
+            buttonCommitSelected?.RegisterCallback<ClickEvent>(_ => OnPressCommitSelected(false));
+            buttonCommitAndPush?.RegisterCallback<ClickEvent>(_ => OnPressCommitSelected(true));
+            buttonPushCommits?.RegisterCallback<ClickEvent>(_ => PushCommits());
 
-			container.RegisterCallback<KeyDownEvent>(UpdateSelections,TrickleDown.TrickleDown);
-		
-			// Generate modified files list
-			listViewContainer.fixedItemHeight = 21;
-			listViewContainer.makeItem = FileStatusTemplate.MakeItem;
-			listViewContainer.bindItem = (e, i) => {
+            if (textFieldCommit != null)
+            {
+                textFieldCommit.RegisterCallback<FocusInEvent>(_ => isFocusedTextField = true);
+                textFieldCommit.RegisterCallback<FocusOutEvent>(_ => isFocusedTextField = false);
+                textFieldCommit.RegisterCallback<KeyDownEvent>(evt =>
+                {
+                    if ((evt.ctrlKey || evt.commandKey) && (evt.keyCode == KeyCode.Return || evt.keyCode == KeyCode.KeypadEnter))
+                    {
+                        evt.StopPropagation();
+                        OnPressCommitSelected(false);
+                    }
+                }, TrickleDown.TrickleDown);
 
-				FileStatusTemplate.BindProperties properties;
-			
-				void Callback(ChangeEvent<bool> evt) => OnClickFileToggle(i);
-				void OnClickResolve(int idx) => OnClickResolveMergeError(Versionator.filesStatus[idx]);
-			
-				properties.Target = e;
-				properties.Idx = i;
-				properties.gitFileStatus = Versionator.filesStatus[i];
-				properties.OnClickToogleFile = Callback; 
-				properties.OnClickShowInExplorer = ShowInExplorer; 
-				properties.OnClickPingFile = PingFile; 
-				properties.OnClickRevertFiles = RevertFiles; 
-				properties.OnClickResolveMergeError = OnClickResolve; 
-			
-				FileStatusTemplate.BindItem(properties);
-			};
-			listViewContainer.itemsSource = Versionator.filesStatus;
-		
-			RefreshPullButton();
-		}
+                string savedDraft = PlayerPrefs.GetString(Versionator.PREF_KEY_COMMIT_MESSAGE, "");
+                if (!string.IsNullOrEmpty(savedDraft))
+                    textFieldCommit.SetValueWithoutNotify(savedDraft);
+            }
 
-		/// <summary> Refresh the label of the pull button </summary>
-		private static void RefreshPullButton() {
-			buttonPull.text = commitsBehind > 0 ? 
-				$"Pull changes ({commitsBehind})" : 
-				"Pull changes";
-		
-			buttonPull.tooltip = commitsBehind > 0 ? 
-				$"You are {commitsBehind} {(commitsBehind == 1 ? "commit" : "commits")} behind {branchUpstream}" : 
-				"Seem like there is nothing to pull";
-		}
-	
-		/// <summary>
-		/// Called when received a new key event
-		/// Will only run when the "space" key is pressed and user is not focusing the commit message textfield
-		/// </summary>
-		private static void UpdateSelections(KeyDownEvent evt) {
-			var selectedIndices = listViewContainer.selectedIndices.ToArray();
-		
-			// Skip if have not valid inputs
-			if(evt.keyCode != KeyCode.Space || isFocusedTextField || selectedIndices.Length == 0)
-				return;
-			
-			var filesStatus = Versionator.filesStatus;
+            container.RegisterCallback<KeyDownEvent>(UpdateSelections, TrickleDown.TrickleDown);
 
-			if (selectedIndices.Count() > 1) {
+            if (listViewContainer != null)
+            {
+                listViewContainer.fixedItemHeight = 23;
+                listViewContainer.makeItem = FileStatusTemplate.MakeItem;
+                listViewContainer.bindItem = (e, i) =>
+                {
+                    if (i < 0 || i >= Versionator.filesStatus.Count)
+                        return;
 
-				bool selected;
-				// Number of items that has the checkbox active
-				int selectedCount = selectedIndices.Select(idx => filesStatus[idx]).Count(item => item.isSelected);
+                    FileStatusTemplate.BindProperties properties;
+                    void Callback(ChangeEvent<bool> evt) => OnClickFileToggle(i);
+                    void OnClickResolve(int idx)
+                    {
+                        if (idx >= 0 && idx < Versionator.filesStatus.Count)
+                            OnClickResolveMergeError(Versionator.filesStatus[idx]);
+                    }
 
-				if (selectedCount == selectedIndices.Length || selectedCount == 0) {
-					// Select / deselect all
-					selected = selectedCount != selectedIndices.Length;
-				} else {
-					// Select / deselect items based on majoriti
-					selected = selectedCount > selectedIndices.Length / 2;
-				}
+                    properties.Target = e;
+                    properties.Idx = i;
+                    properties.gitFileStatus = Versionator.filesStatus[i];
+                    properties.OnClickToogleFile = Callback;
+                    properties.OnClickShowInExplorer = ShowInExplorer;
+                    properties.OnClickPingFile = PingFile;
+                    properties.OnClickRevertFiles = RevertFiles;
+                    properties.OnClickResolveMergeError = OnClickResolve;
 
-				// Update selected files based on first item selected
-				foreach (var idx in selectedIndices) {
-					var gitFileStatus = filesStatus[idx];
-					gitFileStatus.isSelected = selected;
+                    FileStatusTemplate.BindItem(properties);
+                };
+                listViewContainer.itemsSource = Versionator.filesStatus;
+            }
 
-					filesStatus[idx] = gitFileStatus;
-				}
-			} else {
-				int idx = selectedIndices.ElementAt(0);
-			
-				// Change file state
-				var fileStatus = filesStatus[idx];
-				fileStatus.isSelected = !fileStatus.isSelected;
+            RefreshSyncButtons();
+        }
 
-				filesStatus[idx] = fileStatus;
-			}
-		
-			listViewContainer.RefreshItems();
-		}
-	
-		/// <summary> Refresh visual elements data </summary>
-		private static void UpdateElementsBySelections() {
-			var filesStatus = Versionator.filesStatus;
-			int selectedCount = filesStatus.FindAll(f => f.isSelected).Count;
-			int totalCount = filesStatus.Count;
+        private static void RefreshSyncButtons()
+        {
+            if (buttonPull != null)
+            {
+                buttonPull.text = commitsBehind > 0 ? $"Pull ({commitsBehind})" : "Pull";
+                buttonPull.tooltip = Versionator.isDetachedHead
+                    ? "Switch to a local branch before pulling"
+                    : commitsBehind > 0
+                        ? $"{commitsBehind} {(commitsBehind == 1 ? "commit" : "commits")} behind {branchUpstream}"
+                        : "Pull latest changes from remote";
+                buttonPull.SetEnabled(!Versionator.isDetachedHead);
+            }
 
-			string filesSelectedTxt = selectedCount > 1 ? "files" : "file";
-			string filesTotalTxt = totalCount > 1 ? "files" : "file";
-            string userCommit = PlayerPrefs.GetString(Versionator.PREF_KEY_COMMIT_MESSAGE, "");
-
-
-            labelSelectedCount.text = $"{selectedCount} {filesSelectedTxt} selected, {totalCount} {filesTotalTxt} in total";
-			buttonCommitSelected.SetEnabled(selectedCount > 0);
-
-			// Hide/Display button push
-			if (buttonPushCommits.ClassListContains(VersionatorWindow.Classes.DisplayNoneClass)) {
-				buttonPushCommits.RemoveFromClassList(VersionatorWindow.Classes.DisplayNoneClass);
-			}
-
-			if (nonPushedCommits.Count == 0) {
-				buttonPushCommits.AddToClassList(VersionatorWindow.Classes.DisplayNoneClass);
-			} else {
-				buttonPushCommits.text = $"Push commits ({nonPushedCommits.Count})";
-				buttonPushCommits.tooltip = $"You have {nonPushedCommits.Count} commits without push";
-			}
-
-            if(!string.IsNullOrEmpty(userCommit)) {
-				Debug.Log("Restored user commit");
-                textFieldCommit.value = userCommit;
+            if (buttonPushCommits != null)
+            {
+                bool showPush = commitsAhead > 0 || (string.IsNullOrEmpty(branchUpstream) && !Versionator.isDetachedHead);
+                buttonPushCommits.EnableInClassList(VersionatorWindow.Classes.DisplayNoneClass, !showPush);
+                buttonPushCommits.text = commitsAhead > 0 ? $"Push ({commitsAhead})" : "Push";
+                buttonPushCommits.tooltip = commitsAhead > 0
+                    ? $"Push {commitsAhead} local {(commitsAhead == 1 ? "commit" : "commits")} to remote"
+                    : "Publish branch to remote";
             }
         }
 
-		/// <summary> Select items of the list </summary>
-		/// <param name="select"></param>
-		private static void SelectAllListElements(bool select) {
-			var filesStatus = Versionator.filesStatus;
-			for (var i = 0; i < filesStatus.Count; i++) {
-				var fileStatus = filesStatus[i];
-				fileStatus.isSelected = select;
+        private static void UpdateSelections(KeyDownEvent evt)
+        {
+            if (listViewContainer == null)
+                return;
 
-				filesStatus[i] = fileStatus;
-			}
+            var selectedIndices = listViewContainer.selectedIndices.ToArray();
+            if (evt.keyCode != KeyCode.Space || isFocusedTextField || selectedIndices.Length == 0)
+                return;
 
-			listViewContainer.RefreshItems();
-			UpdateElementsBySelections();
-		}
+            var filesStatus = Versionator.filesStatus;
+            if (selectedIndices.Length > 1)
+            {
+                int selectedCount = selectedIndices
+                    .Where(idx => idx >= 0 && idx < filesStatus.Count)
+                    .Count(idx => filesStatus[idx].isSelected);
+                bool targetState = selectedCount != selectedIndices.Length;
 
-		public static string GetCommitMessage(VisualElement source){
-            TextField txtField = source.Q<TextField>(texfieldCommitId);
-
-            if (txtField != null){
-				return txtField.text;
+                foreach (var idx in selectedIndices)
+                {
+                    if (idx < 0 || idx >= filesStatus.Count) continue;
+                    var item = filesStatus[idx];
+                    item.isSelected = targetState;
+                    filesStatus[idx] = item;
+                }
+            }
+            else
+            {
+                int idx = selectedIndices[0];
+                if (idx >= 0 && idx < filesStatus.Count)
+                {
+                    var item = filesStatus[idx];
+                    item.isSelected = !item.isSelected;
+                    filesStatus[idx] = item;
+                }
             }
 
-			return "";
+            listViewContainer.RefreshItems();
+            UpdateElementsBySelections();
+        }
+
+        private static void UpdateElementsBySelections()
+        {
+            var filesStatus = Versionator.filesStatus ?? new List<GitFileStatus>();
+            int selectedCount = filesStatus.Count(f => f.isSelected);
+            int totalCount = filesStatus.Count;
+
+            string selWord = selectedCount == 1 ? "file" : "files";
+            string totWord = totalCount == 1 ? "file" : "files";
+
+            if (labelSelectedCount != null)
+                labelSelectedCount.text = $"{selectedCount} {selWord} selected  •  {totalCount} {totWord} changed";
+
+            if (labelEmptyState != null)
+                labelEmptyState.EnableInClassList(VersionatorWindow.Classes.DisplayNoneClass, totalCount > 0);
+
+            bool canCommit = selectedCount > 0 && !Versionator.isDetachedHead;
+            buttonCommitSelected?.SetEnabled(canCommit);
+            buttonCommitAndPush?.SetEnabled(canCommit);
+            buttonAll?.SetEnabled(totalCount > 0);
+            buttonNone?.SetEnabled(selectedCount > 0);
+
+            RefreshSyncButtons();
+        }
+
+        private static void SelectAllListElements(bool select)
+        {
+            var filesStatus = Versionator.filesStatus;
+            for (var i = 0; i < filesStatus.Count; i++)
+            {
+                var item = filesStatus[i];
+                item.isSelected = select;
+                filesStatus[i] = item;
+            }
+
+            listViewContainer?.RefreshItems();
+            UpdateElementsBySelections();
+        }
+
+        public static string GetCommitMessage(VisualElement source)
+        {
+            if (source == null)
+                return null;
+
+            TextField txtField = source.Q<TextField>(TextfieldCommitId);
+            return txtField?.value;
         }
 
         #region Git operations
-        /// <summary> Pull changes from the repository </summary>
-        private static void OnPressPull() {
-			Debug.Log("Pulling data");
 
-			// Check if current branch has upstream branch
-			var exec =
-				Versionator.ExecuteProcessTerminal(
-					$"pull {Versionator.ORIGIN_NAME} {Versionator.currentBranchName} --allow-unrelated-histories", "git");
+        private static void OnPressSaveAndRefresh()
+        {
+            Versionator.SaveProject();
+            Versionator.SetStatus("Saved scenes & assets.");
+            RefreshTemplate();
+        }
 
-			if (exec.status != 0) {
-				Debug.LogWarning("Pull changes throw: "+exec.result);
-				return;
-			}
-			
-			Debug.Log("<color=green>New changes pulled \u2714\u2714\u2714</color>");
-		
-			RefreshTemplate();
-		}
+        private static void OnPressPull()
+        {
+            Versionator.PullCurrentBranch();
+            RefreshTemplate();
+        }
 
-		/// <summary> Fetch changes from the remote repository </summary>
-		private static void OnPressFetch() {
-			Debug.Log("Fetching all");
-			var output = Versionator.ExecuteProcessTerminal("fetch --all", "git");
-			Debug.Log("Fetch output: " + output.result);
-		}
+        private static void OnPressFetch()
+        {
+            Versionator.FetchAll();
+            RefreshTemplate();
+        }
 
-		/// <summary> Commit staged changes </summary>
-		private static void OnPressCommitSelected() {
-			var filesSelected = Versionator.filesStatus.FindAll(f => f.isSelected).ToArray();
-			var filesPath = new string[filesSelected.Length];
+        private static void OnPressCommitSelected(bool pushAfter)
+        {
+            if (Versionator.isDetachedHead)
+            {
+                EditorUtility.DisplayDialog("Detached HEAD", "Please switch to a local branch before committing.", "OK");
+                return;
+            }
 
-			for (int i = 0; i < filesSelected.Length; i++) {
-				filesPath[i] = $"\"{filesSelected[i].GetFullPath()}\"";
-			}
+            var filesSelected = Versionator.filesStatus.Where(f => f.isSelected).ToArray();
+            if (filesSelected.Length == 0)
+            {
+                Versionator.SetStatus("Select at least one file to commit.", true);
+                VersionatorWindow.UpdateHeaderSyncAndStatus();
+                return;
+            }
 
-			// Stage files
-			bool added = Versionator.AddFilesToStage(filesSelected);
+            string commitMsg = textFieldCommit != null ? textFieldCommit.value : "";
+            if (string.IsNullOrWhiteSpace(commitMsg))
+            {
+                Versionator.SetStatus("Write a commit message first.", true);
+                VersionatorWindow.UpdateHeaderSyncAndStatus();
+                textFieldCommit?.Focus();
+                return;
+            }
 
-			if (!added)
-				return;
+            if (pushAfter)
+                Versionator.SaveProject();
 
-			// Commit
-			var commited = Versionator.CommitStagedFiles(textFieldCommit.value);
+            if (!Versionator.AddFilesToStage(filesSelected))
+            {
+                VersionatorWindow.UpdateHeaderSyncAndStatus();
+                return;
+            }
 
-			if (!commited)
-				return;
+            if (!Versionator.CommitStagedFiles(commitMsg))
+            {
+                VersionatorWindow.UpdateHeaderSyncAndStatus();
+                return;
+            }
 
-			textFieldCommit.value = "";
-			RefreshTemplate();
-		}
+            if (textFieldCommit != null)
+                textFieldCommit.SetValueWithoutNotify("");
 
-		/// <summary> Push staged commits to the remote repository </summary>
-		private static void PushCommits() {
-			if (!Versionator.PushCommits())
-				return;
+            if (pushAfter)
+                Versionator.PushCommits();
 
-			RefreshTemplate();
-		}
+            RefreshTemplate();
+        }
 
-		/// <summary> Repaint template </summary>
-		private static void RefreshTemplate() {
-			Versionator.RefreshFilesStatus();
-			LoadData();
-			listViewContainer.itemsSource = Versionator.filesStatus;
-			listViewContainer.Rebuild();
-			UpdateElementsBySelections();
-			RefreshPullButton();
-		}
+        private static void PushCommits()
+        {
+            Versionator.PushCommits();
+            RefreshTemplate();
+        }
 
-		#endregion
+        private static void RefreshTemplate()
+        {
+            Versionator.RefreshFilesStatus();
+            LoadData();
+            if (listViewContainer != null)
+            {
+                listViewContainer.itemsSource = Versionator.filesStatus;
+                listViewContainer.Rebuild();
+            }
+            UpdateElementsBySelections();
+            VersionatorWindow.UpdateHeaderSyncAndStatus();
+        }
 
-		#region FileStatusTemplateCallbacks
-		/// <summary> Toggle a file from the list </summary>
-		/// <param name="idx">idx of the file</param>
-		private static void OnClickFileToggle(int idx) {
-			var gitFileStatus = Versionator.filesStatus[idx];
-			gitFileStatus.isSelected = !gitFileStatus.isSelected;
+        #endregion
 
-			Versionator.filesStatus[idx] = gitFileStatus;
+        #region FileStatusTemplateCallbacks
 
-			listViewContainer.RefreshItem(idx);
+        private static void OnClickFileToggle(int idx)
+        {
+            if (idx < 0 || idx >= Versionator.filesStatus.Count)
+                return;
 
-			UpdateElementsBySelections();
-		}
+            var item = Versionator.filesStatus[idx];
+            item.isSelected = !item.isSelected;
+            Versionator.filesStatus[idx] = item;
 
-		/// <summary> Context menu, merge action for now just ping the file </summary>
-		/// <param name="gitFileStatus">file data</param>
-		private static void OnClickResolveMergeError(GitFileStatus gitFileStatus) {
-			EditorUtility.OpenWithDefaultApp(gitFileStatus.path);
-			EditorGUIUtility.PingObject(EditorGUIUtility.Load(gitFileStatus.path));
-		}
+            listViewContainer?.RefreshItem(idx);
+            UpdateElementsBySelections();
+        }
 
-		/// <summary> Context menu, open selected file in the explorer </summary>
-		/// <param name="idx">Idx of the Versionator.filesStatus</param>
-		private static void ShowInExplorer(int idx) {
-			var fileStatus = Versionator.filesStatus[idx];
+        private static void OnClickResolveMergeError(GitFileStatus gitFileStatus)
+        {
+            EditorUtility.OpenWithDefaultApp(gitFileStatus.GetFullPath());
+            var asset = EditorGUIUtility.Load(gitFileStatus.path);
+            if (asset != null)
+                EditorGUIUtility.PingObject(asset);
+        }
 
-			Debug.Log("Opening file at path: " + fileStatus.GetFullPath());
-			EditorUtility.RevealInFinder(fileStatus.path);
-		}
+        private static void ShowInExplorer(int idx)
+        {
+            if (idx < 0 || idx >= Versionator.filesStatus.Count)
+                return;
 
-		/// <summary> Focus file in the editor project window </summary>
-		private static void PingFile(DropdownMenuAction aStatus) {
-			var idx = (int) aStatus.userData;
-			var gitFileStatus = Versionator.filesStatus[idx];
-			EditorGUIUtility.PingObject(EditorGUIUtility.Load(gitFileStatus.path));
-		}
+            EditorUtility.RevealInFinder(Versionator.filesStatus[idx].GetFullPath());
+        }
 
-		/// <summary> Revert selected files </summary>
-		private static async void RevertFiles(DropdownMenuAction aStatus) {
+        private static void PingFile(DropdownMenuAction aStatus)
+        {
+            var idx = (int)aStatus.userData;
+            if (idx < 0 || idx >= Versionator.filesStatus.Count)
+                return;
 
+            var obj = EditorGUIUtility.Load(Versionator.filesStatus[idx].path);
+            if (obj != null)
+                EditorGUIUtility.PingObject(obj);
+        }
 
-			int selectedIdx = (int) aStatus.userData;
-			var selectedIndices = listViewContainer.selectedIndices.ToList();
+        private static async void RevertFiles(DropdownMenuAction aStatus)
+        {
+            int selectedIdx = (int)aStatus.userData;
+            var selectedIndices = listViewContainer != null
+                ? listViewContainer.selectedIndices.Where(i => i >= 0 && i < Versionator.filesStatus.Count).ToList()
+                : new List<int>();
 
-			if (!selectedIndices.Contains(selectedIdx)) {
-				// Only focus non selected item
-				selectedIndices.Clear();
-				selectedIndices.Add(selectedIdx);
-				listViewContainer.SetSelection(selectedIndices);
-				await Task.Yield();
-			}
+            if (!selectedIndices.Contains(selectedIdx))
+            {
+                selectedIndices.Clear();
+                if (selectedIdx >= 0 && selectedIdx < Versionator.filesStatus.Count)
+                {
+                    selectedIndices.Add(selectedIdx);
+                    listViewContainer?.SetSelection(selectedIndices);
+                    await Task.Yield();
+                }
+            }
 
+            if (selectedIndices.Count == 0)
+                return;
 
-			var files = new GitFileStatus[selectedIndices.Count];
+            var files = selectedIndices.Select(i => Versionator.filesStatus[i]).ToArray();
+            string msg = $"Revert {files.Length} {(files.Length == 1 ? "file" : "files")}? Local changes will be lost:\n\n{string.Join("\n", files.Select(f => f.path))}";
+            if (!EditorUtility.DisplayDialog("Revert files", msg, "Revert", "Cancel"))
+                return;
 
-			for (var i = 0; i < selectedIndices.Count; i++) {
-				files[i] = Versionator.filesStatus[selectedIndices[i]];
-			}
+            Versionator.RevertFiles(files);
+            RefreshTemplate();
+        }
 
-			string msg =
-				$"Are you sure you want to revert the following files: \n{string.Join("\n", files.Select(f => f.GetFullPath()))}";
-			bool revert = EditorUtility.DisplayDialog("Revert file", msg, "Yes", "No");
-
-			if (!revert)
-				return;
-
-			if (Versionator.RevertFiles(files))
-				RefreshTemplate();
-		}
-		#endregion
-	}
+        #endregion
+    }
 }

@@ -1,24 +1,36 @@
-<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" xsi="http://www.w3.org/2001/XMLSchema-instance" engine="UnityEngine.UIElements" editor="UnityEditor.UIElements" noNamespaceSchemaLocation="../../../../../UIElementsSchema/UIElements.xsd" editor-extension-mode="False">
+<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="False">
     <ui:Template name="TabGitChanges" src="project://database/Packages/com.meaf75.versionator/Templates/TabGitChanges.uxml?fileID=9197481963319205126&amp;guid=27fb26a58c07cc147942ee6865e19174&amp;type=3#TabGitChanges" />
     <Style src="project://database/Packages/com.meaf75.versionator/Templates/USS/VersionatorWindow.uss?fileID=7433441132597879392&amp;guid=b51ae25e2bc8c5049b717a2ef31425a4&amp;type=3#VersionatorWindow" />
-    <ui:VisualElement name="content" style="flex-grow: 1;">
-        <ui:VisualElement name="header" style="flex-direction: row; padding-left: 5px; padding-right: 5px; padding-top: 5px; padding-bottom: 5px; justify-content: space-between; overflow: hidden; flex-shrink: 0; border-bottom-width: 2px; border-bottom-color: rgb(82, 82, 82);">
-            <ui:VisualElement name="header-left" style="flex-direction: row-reverse;">
-                <ui:Label text="Master" display-tooltip-when-elided="true" name="label-branch" style="-unity-text-align: middle-left; width: 158px; margin-left: 5px;" />
-                <ui:Label text="Current branch:" display-tooltip-when-elided="true" style="-unity-text-align: middle-left; margin-left: 5px;" />
-                <ui:VisualElement name="icon-git" style="height: 20px; width: 20px; background-image: url(&apos;project://database/Packages/com.meaf75.versionator/Icons/git-16.png?fileID=21300000&amp;guid=c27e68843a4ecc34f85a1fbd09aa94bc&amp;type=3#git-16&apos;); min-width: 19px; min-height: 19px; background-color: rgb(255, 255, 255); border-top-left-radius: 3px; border-bottom-left-radius: 3px; border-top-right-radius: 3px; border-bottom-right-radius: 3px;" />
+    <ui:VisualElement name="content" class="root-container">
+        <ui:VisualElement name="header" class="header-bar">
+            <ui:VisualElement name="header-left" class="header-left">
+                <ui:VisualElement name="icon-git" class="git-icon" style="background-image: url(&apos;project://database/Packages/com.meaf75.versionator/Icons/git-16.png?fileID=21300000&amp;guid=c27e68843a4ecc34f85a1fbd09aa94bc&amp;type=3#git-16&apos;);" />
+                <ui:Label text="BRANCH" class="branch-caption" />
+                <ui:Label text="main" display-tooltip-when-elided="true" name="label-branch" class="branch-pill" />
+                <ui:Label text="Up to date" name="label-sync-badge" class="sync-badge" />
             </ui:VisualElement>
-            <ui:VisualElement name="header-right" style="flex-direction: row;">
-                <ui:DropdownField index="0" choices="Masterux,Testux" name="dropdown-branches" />
-                <ui:Button display-tooltip-when-elided="true" name="button-refresh" class="cursor-pointer" style="background-image: url(&apos;project://database/Packages/com.meaf75.versionator/Icons/refresh-16.png?fileID=21300000&amp;guid=a713bcde8a93a9441ab15e70da406dc9&amp;type=3#refresh-16&apos;); width: 15px; height: 15px; background-color: rgba(88, 88, 88, 0); border-left-color: rgba(255, 255, 255, 0); border-right-color: rgba(255, 255, 255, 0); border-top-color: rgba(255, 255, 255, 0); border-bottom-color: rgba(255, 255, 255, 0); border-top-left-radius: 0; border-bottom-left-radius: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; border-left-width: 0; border-right-width: 0; border-top-width: 0; border-bottom-width: 0; -unity-text-align: middle-center;" />
+            <ui:VisualElement name="header-right" class="header-right">
+                <ui:DropdownField index="0" choices="main" name="dropdown-branches" class="branch-dropdown" />
+                <ui:Button text="" tooltip="Refresh status" name="button-refresh" class="icon-button cursor-pointer" style="background-image: url(&apos;project://database/Packages/com.meaf75.versionator/Icons/refresh-16.png?fileID=21300000&amp;guid=a713bcde8a93a9441ab15e70da406dc9&amp;type=3#refresh-16&apos;);" />
             </ui:VisualElement>
         </ui:VisualElement>
-        <ui:VisualElement name="tabs" style="flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: nowrap; flex-grow: 0; flex-shrink: 0; flex-basis: auto;">
-            <ui:Button text="Changes" display-tooltip-when-elided="true" name="tab-changes" focusable="true" class="selected-tab" style="flex-grow: 1; padding-right: 0; margin-right: 0; padding-left: 0; padding-top: 0; padding-bottom: 0; margin-left: 0; margin-top: 0; margin-bottom: 0; border-right-width: 1px; border-top-right-radius: 0; border-bottom-right-radius: 0; border-left-width: 1px; border-top-width: 1px; border-bottom-width: 1px;" />
-            <ui:Button text="Commits" display-tooltip-when-elided="true" name="tab-commits" tabindex="1" style="flex-grow: 1; margin-left: 0; margin-right: 0; margin-top: 0; margin-bottom: 0; padding-left: 0; padding-right: 0; padding-top: 0; padding-bottom: 0; border-top-left-radius: 0; border-bottom-left-radius: 0;" />
+
+        <ui:VisualElement name="detached-banner" class="detached-banner display-none">
+            <ui:Label text="⚠ Detached HEAD detected — switch back to a branch before committing or pulling." class="detached-banner-text" />
+            <ui:Button text="Switch to main" name="button-fix-detached" class="detached-fix-btn" />
         </ui:VisualElement>
-        <ui:VisualElement name="tab-content" style="flex-grow: 1;">
+
+        <ui:VisualElement name="tabs" class="tabs-bar">
+            <ui:Button text="Changes" name="tab-changes" focusable="true" class="tab-button selected-tab" />
+            <ui:Button text="Commits" name="tab-commits" tabindex="1" class="tab-button" />
+        </ui:VisualElement>
+
+        <ui:VisualElement name="tab-content" class="tab-content">
             <ui:Instance template="TabGitChanges" name="TabGitChanges" />
+        </ui:VisualElement>
+
+        <ui:VisualElement name="status-bar" class="status-bar">
+            <ui:Label text="Ready" name="label-status-bar" display-tooltip-when-elided="true" class="status-bar-text" />
         </ui:VisualElement>
     </ui:VisualElement>
 </ui:UXML>
