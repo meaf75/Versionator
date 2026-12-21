@@ -13,9 +13,17 @@
             <ui:Label text="Select:" class="muted-label" />
             <ui:Button text="All" name="button-all" class="small-btn" />
             <ui:Button text="None" name="button-none" class="small-btn" />
-            <ui:Button text="Save Project" tooltip="Save open scenes &amp; assets before committing" name="button-save" class="small-btn" />
+            <ui:Button text="Save" tooltip="Save open scenes &amp; assets" name="button-save" class="small-btn" />
+            <ui:Button text="Stash" tooltip="Save uncommitted changes (including untracked) to stash" name="button-stash" class="small-btn" />
+            <ui:Button text="Pop (0)" tooltip="Re-apply latest stashed changes" name="button-pop-stash" class="small-btn display-none" />
         </ui:VisualElement>
         <ui:Label text="0 files selected" name="label-selected-count" class="count-label" />
+    </ui:VisualElement>
+
+    <ui:VisualElement name="filter-toolbar" class="filter-row">
+        <ui:TextField name="textfield-search" tooltip="Filter files by name or path" class="search-input" />
+        <ui:DropdownField name="dropdown-filter" index="0" choices="All" class="filter-dropdown" />
+        <ui:Toggle label="Group .meta" name="toggle-group-meta" tooltip="Hide redundant .meta rows and auto-stage/revert sibling .meta files" class="meta-toggle" />
     </ui:VisualElement>
 
     <ui:VisualElement class="list-wrapper">
@@ -28,6 +36,7 @@
             <ui:Button text="Commit &amp; Push" tooltip="Save open scenes, stage, commit and push in one click" name="button-commit-push" class="primary-btn" />
             <ui:Button text="Commit" tooltip="Stage and commit selected files locally" name="button-commit" class="action-btn" />
             <ui:Button text="Push" tooltip="Push local commits to remote" name="button-push-staged" class="action-btn display-none" />
+            <ui:Button text="Undo" tooltip="Undo latest unpushed commit (keeps files in Changes)" name="button-undo-commit" class="action-btn danger-subtle-btn display-none" />
         </ui:VisualElement>
         <ui:VisualElement class="actions-right">
             <ui:Button text="Fetch" tooltip="Check remote for new commits" name="button-fetch" class="action-btn" />

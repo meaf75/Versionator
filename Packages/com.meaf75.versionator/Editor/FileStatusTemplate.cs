@@ -26,6 +26,8 @@ namespace Versionator.Editor
             public Action<DropdownMenuAction> OnClickPingFile;
             public Action<DropdownMenuAction> OnClickRevertFiles;
             public Action<int> OnClickResolveMergeError;
+            public Action<int> OnClickCopyPath;
+            public Action<int> OnClickToggleLock;
         }
 
         private static class StyleSheet
@@ -60,7 +62,6 @@ namespace Versionator.Editor
             Cast(bindProperties.Target, out var elements);
 
             var status = (bindProperties.gitFileStatus.statusName ?? "").Split(';');
-
             HandleRightClick(bindProperties);
 
             void Callback(ChangeEvent<bool> evt)
@@ -71,7 +72,6 @@ namespace Versionator.Editor
             if (registeredElements.TryGetValue(bindProperties.Target, out var prevToggleCb))
                 elements.toggleFileStatus.UnregisterValueChangedCallback(prevToggleCb);
 
-            // Fixed bug: was unregistering from registeredElements instead of registeredResolveButtonCallbacks
             if (registeredResolveButtonCallbacks.TryGetValue(bindProperties.Target, out var prevResolveCb))
             {
                 elements.buttonResolveMerge.UnregisterCallback(prevResolveCb);
@@ -82,8 +82,14 @@ namespace Versionator.Editor
             elements.toggleFileStatus.RegisterValueChangedCallback(Callback);
             elements.toggleFileStatus.SetValueWithoutNotify(bindProperties.gitFileStatus.isSelected);
 
-            elements.labelFilePath.text = bindProperties.gitFileStatus.path;
-            elements.labelFilePath.tooltip = bindProperties.gitFileStatus.path;
+            bool isLocked = Versionator.TryGetLock(bindProperties.gitFileStatus.path, out var lockInfo);
+            elements.labelFilePath.text = isLocked
+                ? $"[LOCK: {lockInfo.owner}]  {bindProperties.gitFileStatus.path}"
+                : bindProperties.gitFileStatus.path;
+            elements.labelFilePath.tooltip = isLocked
+                ? $"{bindProperties.gitFileStatus.path}\nLocked by: {lockInfo.owner}"
+                : bindProperties.gitFileStatus.path;
+
             elements.labelFileStatus.text = status[0];
             elements.labelFileStatus.tooltip = status.Length > 1 ? status[1] : bindProperties.gitFileStatus.trackedPathStatus;
 
@@ -128,10 +134,9 @@ namespace Versionator.Editor
         {
             int idx = bindProperties.Idx;
 
-            void OnClickShowInExplorer(DropdownMenuAction _)
-            {
-                bindProperties.OnClickShowInExplorer?.Invoke(idx);
-            }
+            void OnClickShowInExplorer(DropdownMenuAction _) => bindProperties.OnClickShowInExplorer?.Invoke(idx);
+            void OnClickCopyPath(DropdownMenuAction _) => bindProperties.OnClickCopyPath?.Invoke(idx);
+            void OnClickToggleLock(DropdownMenuAction _) => bindProperties.OnClickToggleLock?.Invoke(idx);
 
             void OpenDiffWindowForFile(DropdownMenuAction _)
             {
@@ -149,13 +154,27 @@ namespace Versionator.Editor
                 if (idx < 0 || idx >= Versionator.filesStatus.Count)
                     return;
 
-                var activeActionState = Versionator.filesStatus[idx].statusType == StatusType.DELETED
+                var file = Versionator.filesStatus[idx];
+                var activeActionState = file.statusType == StatusType.DELETED
                     ? DropdownMenuAction.Status.Disabled
                     : DropdownMenuAction.Status.Normal;
 
                 evtMenu.menu.AppendAction("Show in Explorer", OnClickShowInExplorer, _ => activeActionState, idx);
                 evtMenu.menu.AppendAction("View Changes (Diff)", OpenDiffWindowForFile, _ => activeActionState, idx);
                 evtMenu.menu.AppendAction("Ping in Project", bindProperties.OnClickPingFile, _ => activeActionState, idx);
+                evtMenu.menu.AppendAction("Copy Path", OnClickCopyPath, _ => DropdownMenuAction.Status.Normal, idx);
+
+                if (Versionator.HasGitLfsInstalled())
+                {
+                    evtMenu.menu.AppendSeparator();
+                    bool isLocked = Versionator.TryGetLock(file.path, out var lockInfo);
+                    string lockLabel = isLocked
+                        ? (lockInfo.isMine ? "Unlock File (LFS)" : $"Force Unlock (LFS — {lockInfo.owner})...")
+                        : "Lock File (LFS)";
+                    var lockState = Versionator.isBusy ? DropdownMenuAction.Status.Disabled : DropdownMenuAction.Status.Normal;
+                    evtMenu.menu.AppendAction(lockLabel, OnClickToggleLock, _ => lockState, idx);
+                }
+
                 evtMenu.menu.AppendSeparator();
                 evtMenu.menu.AppendAction("Revert...", bindProperties.OnClickRevertFiles, _ => DropdownMenuAction.Status.Normal, idx);
             }

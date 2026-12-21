@@ -21,7 +21,7 @@
 }
 
 .commit-input {
-    height: 62px;
+    height: 58px;
     margin: 0;
 }
 
@@ -36,10 +36,35 @@
     justify-content: space-between;
     padding: 4px 8px;
     border-top-width: 1px;
-    border-bottom-width: 1px;
     border-color: rgba(0, 0, 0, 0.25);
     background-color: rgba(0, 0, 0, 0.08);
     flex-shrink: 0;
+}
+
+.filter-row {
+    flex-direction: row;
+    align-items: center;
+    padding: 3px 8px 4px 8px;
+    border-bottom-width: 1px;
+    border-color: rgba(0, 0, 0, 0.28);
+    background-color: rgba(0, 0, 0, 0.05);
+    flex-shrink: 0;
+}
+
+.search-input {
+    flex-grow: 1;
+    margin: 0 6px 0 0;
+    height: 20px;
+}
+
+.filter-dropdown {
+    width: 125px;
+    margin: 0 8px 0 0;
+}
+
+.meta-toggle {
+    flex-shrink: 0;
+    font-size: 11px;
 }
 
 .toolbar-left {
@@ -55,7 +80,7 @@
 
 .small-btn {
     height: 20px;
-    padding: 0 8px;
+    padding: 0 7px;
     margin: 0 2px;
     font-size: 11px;
 }
@@ -78,10 +103,11 @@
     position: absolute;
     left: 0;
     right: 0;
-    top: 40%;
+    top: 38%;
     -unity-text-align: middle-center;
     font-size: 12px;
-    color: rgba(185, 185, 185, 0.6);
+    color: rgba(185, 185, 185, 0.65);
+    white-space: normal;
 }
 
 .actions-bar {
@@ -107,8 +133,12 @@
 
 .action-btn {
     height: 24px;
-    padding: 0 10px;
+    padding: 0 9px;
     margin: 0 2px;
+}
+
+.danger-subtle-btn {
+    color: rgb(255, 175, 145);
 }
 
 .primary-btn {
