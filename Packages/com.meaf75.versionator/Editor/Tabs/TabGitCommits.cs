@@ -1,17 +1,16 @@
 using System;
+using System.Collections.Generic;
 using UnityEditor;
-using UnityEngine;
 using UnityEngine.UIElements;
 
 namespace Versionator.Editor
 {
-    public class TabGitCommits : MonoBehaviour
+    public static class TabGitCommits
     {
-        // UG prefix of Versionator
         public struct UGCommit
         {
-            public string longCommitHash;
             public string shortCommitHash;
+            public string longCommitHash;
             public string ownerUserName;
             public string ownerEmail;
             public string date;
@@ -25,83 +24,104 @@ namespace Versionator.Editor
 
         private static ListView listViewCommits;
         private static DropdownField dropdownBranches;
+        private static EventCallback<ChangeEvent<string>> branchChangedCallback;
 
-        /// <summary> Render Commits tab on given container </summary>
-        /// <param name="versionatorWindow">editor window</param>
-        /// <param name="container">Versionator window container</param>
-        /// <returns></returns>
         public static VisualElement RenderTemplate(VersionatorWindow versionatorWindow, VisualElement container)
         {
-            var UIAsset = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(
+            var uiAsset = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(
                 $"{Versionator.GetPluginPath(versionatorWindow)}/Templates/TabCommits.uxml");
-            var Template = UIAsset.Instantiate();
-            container.Add(Template);
+            var template = uiAsset.Instantiate();
+            container.Add(template);
 
-            RegisterElements(Template);
+            RegisterElements(template);
 
-            dropdownBranches.choices = Versionator.branches;
-            dropdownBranches.SetValueWithoutNotify(Versionator.currentBranchName);
+            var validBranches = Versionator.GetLocalBranchesOnly();
+            string activeRef = Versionator.isDetachedHead
+                ? "HEAD"
+                : (validBranches.Contains(Versionator.currentBranchName)
+                    ? Versionator.currentBranchName
+                    : (validBranches.Count > 0 ? validBranches[0] : "HEAD"));
 
-            SetupTemplateElements(LoadData(Versionator.branches[Versionator.currentBranchOptionIdx]));
+            if (dropdownBranches != null)
+            {
+                if (branchChangedCallback != null)
+                    dropdownBranches.UnregisterValueChangedCallback(branchChangedCallback);
 
-            return Template;
+                var choices = validBranches.Count > 0 ? validBranches : new List<string> { "HEAD" };
+                dropdownBranches.choices = choices;
+                dropdownBranches.SetValueWithoutNotify(activeRef);
+
+                branchChangedCallback = OnChangeDropdownOptionValue;
+                dropdownBranches.RegisterValueChangedCallback(branchChangedCallback);
+            }
+
+            SetupTemplateElements(LoadData(activeRef));
+            return template;
         }
 
-        /// <summary> Query and set the elements of this Visual Element </summary>
-        /// <param name="root">container of the queried elements</param>
         private static void RegisterElements(VisualElement root)
         {
             listViewCommits = root.Q<ListView>("list-view-commits");
             dropdownBranches = root.Q<DropdownField>("dropdown-branches");
         }
 
-        /// <summary> Load required data to render this visual element </summary>
         private static Data LoadData(string branchName)
         {
-            var commitsExec = Versionator.ExecuteProcessTerminal($"log --format=\"%H #UG# %h #UG# %an #UG# %ae #UG# %ai #UG# %s\" --max-count=301 --date-order {branchName} --", "git");
+            if (string.IsNullOrWhiteSpace(branchName) || branchName == Versionator.NEW_BRANCH_OPTION)
+                return new Data { Commits = Array.Empty<UGCommit>() };
 
-            var commitsInfo = commitsExec.result.Split("\n");
+            var commitsExec = Versionator.ExecuteProcessTerminal(
+                $"log --format=\"%H #UG# %h #UG# %an #UG# %ae #UG# %ai #UG# %s\" --max-count=300 --date-order \"{branchName}\" --",
+                "git");
 
-            Data data;
-            data.Commits = new UGCommit[commitsInfo.Length - 1];
+            if (commitsExec.status != 0 || string.IsNullOrEmpty(commitsExec.result))
+                return new Data { Commits = Array.Empty<UGCommit>() };
 
-            for (var i = 0; i < data.Commits.Length; i++)
+            var lines = commitsExec.result.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            var parsed = new List<UGCommit>(lines.Length);
+
+            foreach (var line in lines)
             {
-                var commitInfo = commitsInfo[i];
-                var info = commitInfo.Split(" #UG# ");
+                var info = line.Split(new[] { " #UG# " }, 6, StringSplitOptions.None);
+                if (info.Length < 6)
+                    continue;
 
-                data.Commits[i].longCommitHash = info[0];
-                data.Commits[i].shortCommitHash = info[1];
-                data.Commits[i].ownerUserName = info[2];
-                data.Commits[i].ownerEmail = info[3];
-                data.Commits[i].date = info[4];
-                data.Commits[i].description = info[5];
+                parsed.Add(new UGCommit
+                {
+                    longCommitHash = info[0],
+                    shortCommitHash = info[1],
+                    ownerUserName = info[2],
+                    ownerEmail = info[3],
+                    date = info[4],
+                    description = info[5]
+                });
             }
 
-            return data;
+            return new Data { Commits = parsed.ToArray() };
         }
 
-        /// <summary> Set data of the window and bind callbacks for each Visual element </summary>
-        /// <param name="data">Data used to draw this template</param>
         private static void SetupTemplateElements(Data data)
         {
-            listViewCommits.fixedItemHeight = 16;
+            if (listViewCommits == null)
+                return;
+
+            listViewCommits.fixedItemHeight = 20;
             listViewCommits.makeItem = VersionatorCommitTemplate.MakeItem;
             listViewCommits.bindItem = (e, i) =>
             {
-                VersionatorCommitTemplate.BindItem(e, data.Commits[i]);
+                if (i >= 0 && i < data.Commits.Length)
+                    VersionatorCommitTemplate.BindItem(e, data.Commits[i]);
             };
             listViewCommits.itemsSource = data.Commits;
-
-            listViewCommits.Rebuild();  // Rebuild because on clear the items source the list displays an empty message warning
-
-            dropdownBranches.RegisterValueChangedCallback(OnChangeDropdownOptionValue);
+            listViewCommits.Rebuild();
         }
 
-        /// <summary> Bound to the branches dropdown </summary>
         private static void OnChangeDropdownOptionValue(ChangeEvent<string> evt)
         {
-            listViewCommits.itemsSource = Array.Empty<UGCommit>();  // Empty data & prevent trigger the bindItem callback
+            if (listViewCommits == null || string.IsNullOrWhiteSpace(evt.newValue))
+                return;
+
+            listViewCommits.itemsSource = Array.Empty<UGCommit>();
             SetupTemplateElements(LoadData(evt.newValue));
         }
     }

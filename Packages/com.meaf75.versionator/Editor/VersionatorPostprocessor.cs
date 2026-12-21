@@ -1,50 +1,39 @@
 using UnityEditor;
-using UnityEngine;
 
-namespace Versionator.Editor {
-	public class VersionatorPostprocessor : AssetPostprocessor
-	{
-		/// <summary>Called from unity</summary>
-		static void OnPostprocessAllAssets(string[] importedAssets, string[] deletedAssets, string[] movedAssets, string[] movedFromAssetPaths, bool didDomainReload)
-		{
+namespace Versionator.Editor
+{
+    public class VersionatorPostprocessor : AssetPostprocessor
+    {
+        private static bool _refreshQueued;
 
-			if (didDomainReload) {
-				// Do nothing, files status will be refreshed from the Versionator constructor on domain reload
-				return;
-			}
+        static void OnPostprocessAllAssets(string[] importedAssets, string[] deletedAssets, string[] movedAssets, string[] movedFromAssetPaths, bool didDomainReload)
+        {
+            if (didDomainReload)
+                return;
 
-			foreach (string str in importedAssets) {
-				if (str.EndsWith(".cs"))    // If is a c# file then the Versionator constructor on domain reload will refresh the data
-					return;
+            // Remove moved paths from ignore cache
+            foreach (var moved in movedAssets)
+            {
+                string guid = AssetDatabase.AssetPathToGUID(moved);
+                if (!string.IsNullOrEmpty(guid))
+                    Versionator.cachedIgnoredPaths.Remove(guid);
+            }
 
-				Debug.Log("Reimported Asset: " + str);
-			}
+            if (_refreshQueued || !Versionator.HasGitCommandLineInstalled())
+                return;
 
-			foreach (string str in deletedAssets) {
-				if (str.EndsWith(".cs"))    // If is a c# file then the Versionator constructor on domain reload will refresh the data
-					return;
+            // Debounce refresh to once per editor tick (avoids lag & console spam on bulk imports)
+            _refreshQueued = true;
+            EditorApplication.delayCall += () =>
+            {
+                _refreshQueued = false;
+                if (!Versionator.HasGitCommandLineInstalled())
+                    return;
 
-				Debug.Log("Deleted Asset: " + str);
-			}
-
-			for (int i = 0; i < movedAssets.Length; i++) {
-				if (movedAssets[i].EndsWith(".cs")) // If is a c# file then the Versionator constructor on domain reload will refresh the data
-					return;
-
-				string guid = AssetDatabase.AssetPathToGUID(movedAssets[i]);
-				Versionator.cachedIgnoredPaths.Remove(guid);
-				Debug.Log($"Moved Asset, from: {movedFromAssetPaths[i]} to: {movedAssets[i]}");
-			}
-
-			if (!Versionator.HasGitCommandLineInstalled())
-				return;
-
-			Versionator.RefreshFilesStatus();
-
-			// Refresh window
-			if (VersionatorWindow.window) {
-				VersionatorWindow.window.DrawWindow(false);
-			}
-		}
-	}
+                Versionator.RefreshFilesStatus();
+                if (VersionatorWindow.window != null)
+                    VersionatorWindow.window.DrawWindow(false);
+            };
+        }
+    }
 }

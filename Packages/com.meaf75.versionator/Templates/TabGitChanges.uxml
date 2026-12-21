@@ -1,22 +1,37 @@
 <ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="False">
     <Style src="project://database/Packages/com.meaf75.versionator/Templates/USS/TabGitChanges.uss?fileID=7433441132597879392&amp;guid=fe1b82b4a2189d344a17870eff0a9d31&amp;type=3#TabGitChanges" />
-    <ui:VisualElement name="commit-message-container" style="flex-shrink: 0;">
-        <ui:Label text="Message:" display-tooltip-when-elided="true" style="margin-left: 4px; margin-top: 5px; margin-bottom: 2px;" />
-        <ui:TextField picking-mode="Ignore" multiline="true" max-length="-1" name="textfield-commit" style="height: 78px;" />
-    </ui:VisualElement>
-    <ui:VisualElement name="file-checker-container" style="flex-direction: row; align-items: center;">
-        <ui:Label text="Check:" display-tooltip-when-elided="true" style="margin-top: 5px; margin-bottom: 5px; margin-left: 4px;" />
-        <ui:Button text="All" display-tooltip-when-elided="true" name="button-all" />
-        <ui:Button text="None" display-tooltip-when-elided="true" name="button-none" style="margin-left: 0;" />
-    </ui:VisualElement>
-    <ui:ListView focusable="true" name="files-status-container" show-border="false" show-foldout-header="false" show-alternating-row-backgrounds="ContentOnly" show-add-remove-footer="false" selection-type="Multiple" style="flex-grow: 1;" />
-    <ui:VisualElement name="bottom-buttons" style="flex-direction: row; justify-content: space-between; align-items: center; flex-shrink: 0; padding-left: 5px; padding-right: 5px; padding-top: 5px; padding-bottom: 5px;">
-        <ui:VisualElement style="flex-direction: row;">
-            <ui:Button text="Push commits (1)" display-tooltip-when-elided="true" name="button-push-staged" />
-            <ui:Button text="Commit selected" display-tooltip-when-elided="true" name="button-commit" />
-            <ui:Button text="Pull changes (5)" display-tooltip-when-elided="true" name="button-pull" tooltip="Pull 5 changes from origin/master" />
-            <ui:Button text="Fetch changes" display-tooltip-when-elided="true" name="button-fetch" tooltip="Pull 5 changes from origin/master" />
+    <ui:VisualElement name="commit-message-container" class="commit-box">
+        <ui:VisualElement class="commit-header-row">
+            <ui:Label text="Commit Message" class="section-label" />
+            <ui:Label text="Ctrl + Enter to commit" class="hint-label" />
         </ui:VisualElement>
-        <ui:Label text="1 files selected, 5 files in total" display-tooltip-when-elided="true" name="label-selected-count" />
+        <ui:TextField multiline="true" max-length="-1" name="textfield-commit" class="commit-input" />
+    </ui:VisualElement>
+
+    <ui:VisualElement name="file-checker-container" class="toolbar-row">
+        <ui:VisualElement class="toolbar-left">
+            <ui:Label text="Select:" class="muted-label" />
+            <ui:Button text="All" name="button-all" class="small-btn" />
+            <ui:Button text="None" name="button-none" class="small-btn" />
+            <ui:Button text="Save Project" tooltip="Save open scenes &amp; assets before committing" name="button-save" class="small-btn" />
+        </ui:VisualElement>
+        <ui:Label text="0 files selected" name="label-selected-count" class="count-label" />
+    </ui:VisualElement>
+
+    <ui:VisualElement class="list-wrapper">
+        <ui:ListView focusable="true" name="files-status-container" show-border="false" show-foldout-header="false" show-alternating-row-backgrounds="ContentOnly" show-add-remove-footer="false" selection-type="Multiple" class="files-list" />
+        <ui:Label text="Working tree clean — no local changes." name="label-empty-state" class="empty-state display-none" />
+    </ui:VisualElement>
+
+    <ui:VisualElement name="bottom-buttons" class="actions-bar">
+        <ui:VisualElement class="actions-left">
+            <ui:Button text="Commit &amp; Push" tooltip="Save open scenes, stage, commit and push in one click" name="button-commit-push" class="primary-btn" />
+            <ui:Button text="Commit" tooltip="Stage and commit selected files locally" name="button-commit" class="action-btn" />
+            <ui:Button text="Push" tooltip="Push local commits to remote" name="button-push-staged" class="action-btn display-none" />
+        </ui:VisualElement>
+        <ui:VisualElement class="actions-right">
+            <ui:Button text="Fetch" tooltip="Check remote for new commits" name="button-fetch" class="action-btn" />
+            <ui:Button text="Pull" tooltip="Pull latest commits from remote" name="button-pull" class="action-btn" />
+        </ui:VisualElement>
     </ui:VisualElement>
 </ui:UXML>

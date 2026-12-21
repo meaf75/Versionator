@@ -6,13 +6,15 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using Debug = UnityEngine.Debug;
 
 namespace Versionator.Editor
 {
     /// <summary> Short Git track status </summary>
-    public enum StatusType {
+    public enum StatusType
+    {
         UNKNOWN = 0,
         NEW = 1,
         MODIFIED = 2,
@@ -23,8 +25,9 @@ namespace Versionator.Editor
         MERGE_ERROR = 7
     }
 
-    /// <summary> Contain each git tracked file resume </summary>
-    public struct GitFileStatus {
+    /// <summary> Contain each git tracked file summary </summary>
+    public struct GitFileStatus
+    {
         public bool isMergeError;
         /// <summary> Is this file selected on the Versionator window list? </summary>
         public bool isSelected;
@@ -42,14 +45,15 @@ namespace Versionator.Editor
 
     /// <summary> Class in charge of all git operations </summary>
     [InitializeOnLoad]
-    public static class Versionator {
-
+    public static class Versionator
+    {
         private const string EMPTY_GUI = "00000000000000000000000000000000";
-
+        public const string NEW_BRANCH_OPTION = "New branch...";
+        public const string ORIGIN_NAME = "origin";
         public const string PREF_KEY_COMMIT_MESSAGE = "versionator_commit_msg_backup";
 
-        /// <summary> More icons at: https://github.com/Zxynine/UnityEditorIcons </summary>
-        private static readonly string[] StatusIcons = {
+        private static readonly string[] StatusIcons =
+        {
             "d_CollabCreate Icon",  // Unknown
             "d_CollabCreate Icon",  // New
             "d_CollabEdit Icon",    // Modified
@@ -60,40 +64,41 @@ namespace Versionator.Editor
             "d_CollabConflict Icon" // Merge_error
         };
 
-        private const string MODIFIED_FOLDER_ICON_NAME = "sv_icon_dot1_pix16_gizmo"; 
-        private const string ICON_NAME_IGNORED = "CollabExclude Icon"; 
-    
-        public static List<GitFileStatus> filesStatus;
-    
-        public static string pluginPath;
-        public static string currentBranchName;
+        private const string MODIFIED_FOLDER_ICON_NAME = "sv_icon_dot1_pix16_gizmo";
+        private const string ICON_NAME_IGNORED = "CollabExclude Icon";
 
-        public const string ORIGIN_NAME = "origin";
+        public static List<GitFileStatus> filesStatus = new List<GitFileStatus>();
 
-        public static List<string> branches;
+        public static string pluginPath = "Packages/com.meaf75.versionator";
+        public static string currentBranchName = "";
+        public static string detachedHeadSha = "";
+        public static bool isDetachedHead;
 
-        /// <summary> Reference of all the paths registered and marked their tree folders as modified </summary>
-        private static readonly List<string> pathsRegistered;
-    
-        /// <summary> GUID of folders inside the editor to mark them as modified on gui </summary>
-        private static readonly List<string> pathsGuidRegistered;
+        public static List<string> branches = new List<string>();
 
-        public static Dictionary<string, bool> cachedIgnoredPaths;
+        private static readonly List<string> pathsRegistered = new List<string>();
+        private static readonly List<string> pathsGuidRegistered = new List<string>();
 
-        /// <summary> List of patterns/files/folders ignored by the user </summary>
+        public static Dictionary<string, bool> cachedIgnoredPaths = new Dictionary<string, bool>();
+
         private static string[] ignoredPatterns = Array.Empty<string>();
         private static List<(Regex regex, bool negated)> ignoredRegexPatterns = new();
 
         public static int currentBranchOptionIdx;
-        public static int newBranchOptionIdx;
-    
-        // ##### HIGH IMPORTANCE FLAGS ##### 
+        public static int newBranchOptionIdx = -1;
+
         public static bool isGitRepository;
 
-        public static string RootGitIgnoreFilePath => Path.Combine(Application.dataPath, "..", ".gitignore");
+        public static string lastStatusMessage = "";
+        public static bool lastStatusIsError;
 
-        /// <summary> Dictionary with the short 2 letters status for a tracked file </summary>
-        private static readonly Dictionary<string, string> UnmergedStatus = new() {
+        private static bool? _hasGitInstalled;
+
+        public static string ProjectRootPath => Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+        public static string RootGitIgnoreFilePath => Path.Combine(ProjectRootPath, ".gitignore");
+
+        private static readonly Dictionary<string, string> UnmergedStatus = new()
+        {
             {"DD", "unmerged, both deleted"},
             {"AU", "unmerged, added by us"},
             {"UD", "unmerged, deleted by them"},
@@ -103,49 +108,50 @@ namespace Versionator.Editor
             {"UU", "unmerged, both modified"},
         };
 
-        /// <summary> Initialize the plugin </summary>
-        static Versionator() {
-            pathsRegistered = new List<string>();
-            pathsGuidRegistered = new List<string>();
-            cachedIgnoredPaths = new Dictionary<string, bool>();
-
-            if(!HasGitCommandLineInstalled()) {
+        static Versionator()
+        {
+            if (!HasGitCommandLineInstalled())
                 return;
-            }
 
-            // Get the status of all tracked files
             RefreshFilesStatus();
             ProcessIgnoredFiles();
             EditorApplication.projectWindowItemOnGUI += ProjectWindowItemOnGUI;
         }
-    
-        /// <summary> Draw git status icon over the project window items </summary>
-        private static void ProjectWindowItemOnGUI(string guid, Rect rect) {
 
-            if(guid == EMPTY_GUI)
+        public static void SetStatus(string message, bool isError = false)
+        {
+            lastStatusMessage = message ?? "";
+            lastStatusIsError = isError;
+        }
+
+        /// <summary> Draw git status icon over the project window items </summary>
+        private static void ProjectWindowItemOnGUI(string guid, Rect rect)
+        {
+            if (guid == EMPTY_GUI || filesStatus == null)
                 return;
-        
-            // Search for the git file which match with the unity asset
+
             var versionedItemIdx = filesStatus.FindIndex(f => f.guid == guid);
             int modifiedFolderIdx = pathsGuidRegistered.IndexOf(guid);
             string assetPath = AssetDatabase.GUIDToAssetPath(guid);
             string iconName = "";
 
-            #region Ignored files
-            if(assetPath.Trim().Length > 0) {  // Check only for assets inside the project
-                if (cachedIgnoredPaths.TryGetValue(guid, out var ignored)) {
-                    if (ignored){
+            if (!string.IsNullOrWhiteSpace(assetPath))
+            {
+                if (cachedIgnoredPaths.TryGetValue(guid, out var ignored))
+                {
+                    if (ignored)
                         iconName = ICON_NAME_IGNORED;
-                    }
-                } else {
+                }
+                else
+                {
                     bool isIgnored = false;
-                    foreach (var p in ignoredRegexPatterns){
-                        if (p.regex.IsMatch(assetPath)) {
-                            // Path match but is a file that was marked to not be ignored
-                            if (p.negated) {
+                    foreach (var p in ignoredRegexPatterns)
+                    {
+                        if (p.regex.IsMatch(assetPath))
+                        {
+                            if (p.negated)
                                 break;
-                            }
-                            
+
                             isIgnored = true;
                             break;
                         }
@@ -154,532 +160,666 @@ namespace Versionator.Editor
                     cachedIgnoredPaths[guid] = isIgnored;
                 }
             }
-            #endregion
-        
-            if(versionedItemIdx == -1 && modifiedFolderIdx == -1 && iconName.Length == 0)
+
+            if (versionedItemIdx == -1 && modifiedFolderIdx == -1 && iconName.Length == 0)
                 return;
 
             bool isSmallItem = rect.width > rect.height;
-            
-            float size = isSmallItem ? 10 : rect.width * .4f;
-
+            float size = isSmallItem ? 10 : rect.width * 0.4f;
             var iconSize = new Rect(rect.x, rect.y, size, size);
 
-            var color = GUI.color;
-
-            if (modifiedFolderIdx != -1) {
-                GUI.color = Color.blue;
-            }
-        
-            GUI.color = color;
-
-            if (iconName.Length == 0){
-                iconName = versionedItemIdx != -1 ? 
-                    StatusIcons[(int) filesStatus[versionedItemIdx].statusType] : 
-                    MODIFIED_FOLDER_ICON_NAME;                
+            if (iconName.Length == 0)
+            {
+                iconName = versionedItemIdx != -1
+                    ? StatusIcons[(int)filesStatus[versionedItemIdx].statusType]
+                    : MODIFIED_FOLDER_ICON_NAME;
             }
 
             var icon = EditorGUIUtility.IconContent(iconName);
-
-            GUI.DrawTexture(iconSize, icon.image);
+            if (icon != null && icon.image != null)
+                GUI.DrawTexture(iconSize, icon.image);
         }
-    
-        /// <summary> Pull & parse all the data from basic git command like all branches or current branch </summary>
-        /// <param name="window">The Versionator window editor to get the plugin installation path </param>
-        public static void LoadData(VersionatorWindow window) {
-            pluginPath = GetPluginPath(window);
-        
-            // Get use current branch
-            var currBranchExec = ExecuteProcessTerminal( "branch --show-current", "git");
-            currentBranchName = currBranchExec.result.Split("\n")[0];
-		
-            // Get repository local branches
-            var branchesExec = ExecuteProcessTerminal( "branch -a --no-color", "git");
-            string branchesStg = branchesExec.result;
-        
-            // Fill branch & all branches available
-            if (string.IsNullOrEmpty(branchesStg)) {
-                branches = new List<string>{$"{currentBranchName}","New branch..."};
-                currentBranchOptionIdx = 0;
-                newBranchOptionIdx = 1;
-            } else {
-                branches = new List<string>();
 
-                foreach (var branch in branchesStg.Split("\n")) {
-                    if(string.IsNullOrEmpty(branch))
-                        continue;
-                
-                    branches.Add(branch.Substring(2));
-                }
+        /// <summary> Returns list of local branches excluding UI sentinel entries </summary>
+        public static List<string> GetLocalBranchesOnly()
+        {
+            return branches.Where(b => !string.IsNullOrWhiteSpace(b) && b != NEW_BRANCH_OPTION).ToList();
+        }
 
-                currentBranchOptionIdx = branches.IndexOf(currentBranchName);
-            
-                branches.Add("New branch...");
-                newBranchOptionIdx = branches.Count - 1;
+        /// <summary> Pull & parse all branch data safely (never includes remotes/origin/*) </summary>
+        public static void LoadData(VersionatorWindow window)
+        {
+            if (window != null)
+                pluginPath = GetPluginPath(window);
+
+            // Detect current branch (empty means detached HEAD or unborn branch)
+            var currBranchExec = ExecuteProcessTerminal("branch --show-current", "git");
+            string detectedBranch = (currBranchExec.result ?? "").Trim();
+
+            isDetachedHead = string.IsNullOrEmpty(detectedBranch);
+            detachedHeadSha = "";
+
+            if (isDetachedHead)
+            {
+                var shaExec = ExecuteProcessTerminal("rev-parse --short HEAD", "git");
+                detachedHeadSha = shaExec.status == 0 ? (shaExec.result ?? "").Trim() : "";
+                currentBranchName = string.IsNullOrEmpty(detachedHeadSha)
+                    ? "DETACHED"
+                    : $"DETACHED ({detachedHeadSha})";
             }
+            else
+            {
+                currentBranchName = detectedBranch;
+            }
+
+            // Local branches only — avoids selecting remotes/origin/* and detaching HEAD
+            var branchesExec = ExecuteProcessTerminal("branch --format=\"%(refname:short)\"", "git");
+            var localBranches = new List<string>();
+
+            if (branchesExec.status == 0 && !string.IsNullOrEmpty(branchesExec.result))
+            {
+                foreach (var raw in branchesExec.result.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var name = raw.Trim();
+                    if (!string.IsNullOrEmpty(name) && !localBranches.Contains(name))
+                        localBranches.Add(name);
+                }
+            }
+
+            if (!isDetachedHead && !localBranches.Contains(currentBranchName))
+                localBranches.Insert(0, currentBranchName);
+
+            branches = localBranches;
+            currentBranchOptionIdx = isDetachedHead ? -1 : branches.IndexOf(currentBranchName);
+
+            branches.Add(NEW_BRANCH_OPTION);
+            newBranchOptionIdx = branches.Count - 1;
         }
 
-        /// <summary> Cache and parse a "git status" command to build the Versionator info to be used by the main window  </summary>
-        public static void RefreshFilesStatus() {
-            // Get files with status
+        /// <summary> Returns (ahead, behind, upstream) for current branch </summary>
+        public static (int ahead, int behind, string upstream) GetAheadBehind()
+        {
+            int ahead = 0;
+            int behind = 0;
+            string upstream = "";
+
+            var statusBranchExec = ExecuteProcessTerminal("status -b --porcelain=v2", "git");
+            if (statusBranchExec.status != 0 || string.IsNullOrEmpty(statusBranchExec.result))
+                return (0, 0, "");
+
+            foreach (var raw in statusBranchExec.result.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (raw.StartsWith("# branch.upstream "))
+                {
+                    upstream = raw.Substring("# branch.upstream ".Length).Trim();
+                }
+                else if (raw.StartsWith("# branch.ab "))
+                {
+                    var parts = raw.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                    if (parts.Length >= 4)
+                    {
+                        int.TryParse(parts[2].TrimStart('+'), out ahead);
+                        int.TryParse(parts[3].TrimStart('-'), out behind);
+                    }
+                }
+            }
+
+            return (ahead, behind, upstream);
+        }
+
+        /// <summary> Cache and parse "git status -u -s" safely </summary>
+        public static void RefreshFilesStatus()
+        {
+            // Preserve selection state across refreshes
+            var previouslySelected = new HashSet<string>(
+                filesStatus?.Where(f => f.isSelected).Select(f => f.path) ?? Enumerable.Empty<string>()
+            );
+
             var statusExec = ExecuteProcessTerminal2("status -u -s", "git");
-            var gitStatus = statusExec.result.Split("\n")[..^2];
-        
-            // Fill data with path & status
+            isGitRepository = statusExec.status == 0;
+
             filesStatus = new List<GitFileStatus>();
             pathsRegistered.Clear();
             pathsGuidRegistered.Clear();
 
-            isGitRepository = statusExec.status == 0;
-        
-            if (!isGitRepository) {
-                // Git status throw error probably is not a git repository
+            if (!isGitRepository || string.IsNullOrEmpty(statusExec.result))
                 return;
-            }
-        
-            foreach (var fileStatusWithPath in gitStatus) {
-                if(string.IsNullOrEmpty(fileStatusWithPath))
+
+            var lines = statusExec.result.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (var line in lines)
+            {
+                if (line.Length < 4)
                     continue;
 
-                string path = fileStatusWithPath.Replace("\r", "");
+                var trackStatus = GetFileStatus(line);
+                if (previouslySelected.Contains(trackStatus.path))
+                    trackStatus.isSelected = true;
 
-                //test
-                var trackStatus = GetFileStatus(path);
                 AddNewTrackedPath(trackStatus);
                 filesStatus.Add(trackStatus);
             }
-
-            Debug.Log("Git files status refreshed");
         }
 
-        public static async void ProcessIgnoredFiles(){
-            if (!File.Exists(RootGitIgnoreFilePath)){
-                Debug.LogWarning($"Gitignore file not found at: {RootGitIgnoreFilePath},  you can create it using the Versionator config window");
+        public static async void ProcessIgnoredFiles()
+        {
+            if (!File.Exists(RootGitIgnoreFilePath))
                 return;
-            }
 
-            var gitIgnoreFile = await File.ReadAllLinesAsync(RootGitIgnoreFilePath);
-            ignoredPatterns = Array.FindAll(gitIgnoreFile, line => !line.StartsWith("#") && line.Trim().Length > 0 && line.Trim() != "\n");
-            cachedIgnoredPaths.Clear();
-            ignoredRegexPatterns.Clear();
+            try
+            {
+                var gitIgnoreFile = await File.ReadAllLinesAsync(RootGitIgnoreFilePath);
+                ignoredPatterns = Array.FindAll(gitIgnoreFile, line => !line.StartsWith("#") && line.Trim().Length > 0);
+                cachedIgnoredPaths.Clear();
+                ignoredRegexPatterns.Clear();
 
-            for (int i = 0; i < ignoredPatterns.Length; i++) {
-                string pattern = Regex.Escape(ignoredPatterns[i]).Replace(@"\*", "*").Replace(@"\?", "?");
-                bool negated = pattern.StartsWith("!");
-                
-                // Replace **/ with .*/ for recursive folders
-                pattern = pattern.Replace("**/", "(.*/)?");
-                pattern = pattern.Replace("**", ".*");
-                
-                pattern = pattern.Replace("*", "[^/]*");
-                pattern = pattern.Replace(@"\?", ".");
-                
-                if (!pattern.StartsWith("/"))
-                    pattern = ".*" + pattern; // match anywhere
+                for (int i = 0; i < ignoredPatterns.Length; i++)
+                {
+                    string rawPattern = ignoredPatterns[i].Trim();
+                    bool negated = rawPattern.StartsWith("!");
+                    if (negated)
+                        rawPattern = rawPattern.Substring(1);
 
-                // Check It's a folder patern
-                if (pattern.EndsWith("/")) {
-                    // Add also directory regex
-                    var dirRegex = new Regex("^" + pattern.TrimEnd('/') + "$", RegexOptions.Compiled);
-                    ignoredRegexPatterns.Add((dirRegex, negated));
-                    
-                    // ↓↓↓↓ For child elements in the directory
-                    pattern += ".*";
+                    string pattern = Regex.Escape(rawPattern).Replace(@"\*", "*").Replace(@"\?", "?");
+                    pattern = pattern.Replace("**/", "(.*/)?");
+                    pattern = pattern.Replace("**", ".*");
+                    pattern = pattern.Replace("*", "[^/]*");
+                    pattern = pattern.Replace(@"\?", ".");
+
+                    if (!pattern.StartsWith("/"))
+                        pattern = ".*" + pattern;
+                    else
+                        pattern = pattern.Substring(1);
+
+                    if (pattern.EndsWith("/"))
+                    {
+                        var dirRegex = new Regex("^" + pattern.TrimEnd('/') + "$", RegexOptions.Compiled);
+                        ignoredRegexPatterns.Add((dirRegex, negated));
+                        pattern += ".*";
+                    }
+
+                    var regex = new Regex("^" + pattern + "$", RegexOptions.Compiled);
+                    ignoredRegexPatterns.Add((regex, negated));
                 }
-                
-                var regex = new Regex("^" + pattern + "$", RegexOptions.Compiled);
-                ignoredRegexPatterns.Add((regex, negated));
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"Versionator: Could not parse .gitignore: {e.Message}");
             }
         }
 
-        /// <summary> Hacky method to get the plugin installation path based on an Editor window </summary>
-        /// <param name="target">Any Versionator Editor window</param>
-        /// <returns>Path of the plugin</returns>
-        public static string GetPluginPath(EditorWindow target) {
+        public static string GetPluginPath(EditorWindow target)
+        {
+            if (target == null)
+                return pluginPath;
+
             var script = MonoScript.FromScriptableObject(target);
-            var assetPath = AssetDatabase.GetAssetPath(script).Split("/Editor");
-            return assetPath[0];
+            var assetPath = AssetDatabase.GetAssetPath(script);
+            if (string.IsNullOrEmpty(assetPath))
+                return pluginPath;
+
+            var parts = assetPath.Split("/Editor");
+            return parts.Length > 0 ? parts[0] : pluginPath;
         }
-    
-        // https://git-scm.com/docs/git-status#_short_format 
-        private static GitFileStatus GetFileStatus(string fileStatusWithPath) {
-        
-            GitFileStatus trackStatus;
-            trackStatus.path = DecodeGitEscapedPath(fileStatusWithPath[3..]);
+
+        private static GitFileStatus GetFileStatus(string fileStatusWithPath)
+        {
+            GitFileStatus trackStatus = default;
+            trackStatus.path = DecodeGitEscapedPath(fileStatusWithPath.Substring(3));
             trackStatus.isSelected = false;
-        
-            if(trackStatus.path.Contains("henlo"))
-                Debug.Log("sup bro");
-        
             trackStatus.isMergeError = false;
 
-            if (trackStatus.path.Contains("\""))    // Clear spaced paths 
-                trackStatus.path = trackStatus.path.Replace("\"","");
-        
-	        if (trackStatus.path.Contains(" -> ")) {    // Handle renamed files
-                trackStatus.path = trackStatus.path.Split(" -> ")[1];
-            }
-	
-            trackStatus.trackedPathStatus = fileStatusWithPath[..2];
+            if (trackStatus.path.Contains("\""))
+                trackStatus.path = trackStatus.path.Replace("\"", "");
 
-            // Get file guid
+            if (trackStatus.path.Contains(" -> "))
+                trackStatus.path = trackStatus.path.Split(new[] { " -> " }, StringSplitOptions.None)[1];
+
+            trackStatus.trackedPathStatus = fileStatusWithPath.Substring(0, 2);
+
             string fileGuidPath = trackStatus.path;
-        
-            if (trackStatus.path.EndsWith(".meta")) {   // Special treat for folders
-                string pathWithoutExtension = trackStatus.path.Replace(".meta", "");
-                if (AssetDatabase.IsValidFolder(pathWithoutExtension)) {
+            if (trackStatus.path.EndsWith(".meta"))
+            {
+                string pathWithoutExtension = trackStatus.path.Substring(0, trackStatus.path.Length - 5);
+                if (AssetDatabase.IsValidFolder(pathWithoutExtension))
                     fileGuidPath = pathWithoutExtension;
-                }
             }
-        
+
             trackStatus.guid = AssetDatabase.GUIDFromAssetPath(fileGuidPath).ToString();
 
-            // Return status for untracked files
-            if (trackStatus.trackedPathStatus == "??") {
-                trackStatus.statusName = "Untracked";
-                trackStatus.statusColor = Color.grey;
-                trackStatus.statusType = StatusType.UNKNOWN;
-            
-                return trackStatus;
-            }
-		
-            // Remove index/workspace status column for easy status check
-            string clearedStatusFormat =  trackStatus.trackedPathStatus.Replace(" ", "");
-
-            if (clearedStatusFormat.Length == 1) {
-                var statusData = GetLabelWithColorByStatus(clearedStatusFormat[0]);
-                trackStatus.statusColor = statusData.statusColor;
-                trackStatus.statusName = statusData.status;
-                trackStatus.statusType = statusData.statusType;
-
+            if (trackStatus.trackedPathStatus == "??")
+            {
+                trackStatus.statusName = "New";
+                trackStatus.statusColor = new Color(0.18f, 0.58f, 0.28f);
+                trackStatus.statusType = StatusType.NEW;
                 return trackStatus;
             }
 
-            char StatusIndex = trackStatus.trackedPathStatus[0];
-
-            var workTreeStatus = GetLabelWithColorByStatus(StatusIndex);
-
-            if (UnmergedStatus.ContainsKey(trackStatus.trackedPathStatus)) {
-                // Merge error
+            if (UnmergedStatus.TryGetValue(trackStatus.trackedPathStatus, out var conflictReason))
+            {
                 trackStatus.isMergeError = true;
-                trackStatus.statusName = $"Merge error;{UnmergedStatus[trackStatus.trackedPathStatus]} ({workTreeStatus.status})";
-                trackStatus.statusColor = Color.red;
+                trackStatus.statusName = $"Conflict;{conflictReason}";
+                trackStatus.statusColor = new Color(0.78f, 0.18f, 0.18f);
                 trackStatus.statusType = StatusType.MERGE_ERROR;
-            } else {
-                // Index + Worktree
-                trackStatus.statusName = workTreeStatus.status;
-                trackStatus.statusColor = workTreeStatus.statusColor;
-                trackStatus.statusType = workTreeStatus.statusType;
+                return trackStatus;
             }
 
+            string cleared = trackStatus.trackedPathStatus.Replace(" ", "");
+            char statusChar = cleared.Length > 0 ? cleared[0] : '?';
+            var statusData = GetLabelWithColorByStatus(statusChar);
+
+            trackStatus.statusColor = statusData.statusColor;
+            trackStatus.statusName = statusData.status;
+            trackStatus.statusType = statusData.statusType;
             return trackStatus;
         }
 
-        /// <summary> Try to register tree folders to mark them as modified on gui </summary>
-        private static void AddNewTrackedPath(GitFileStatus gitFileStatus) {
-
-            if (!gitFileStatus.path.Contains("Assets/"))   // Skip path tree
+        private static void AddNewTrackedPath(GitFileStatus gitFileStatus)
+        {
+            if (string.IsNullOrEmpty(gitFileStatus.path) || !gitFileStatus.path.Contains("Assets/"))
                 return;
 
-            string pathToTrack = "";
-        
-            if (AssetDatabase.IsValidFolder(gitFileStatus.path)) {
-                // Remove path 
+            string pathToTrack;
+            if (AssetDatabase.IsValidFolder(gitFileStatus.path))
+            {
                 pathToTrack = gitFileStatus.path;
-            } else {
-                // Remove file from path
-                pathToTrack = string.Join("/", gitFileStatus.path.Split("/")[..^1]);
+            }
+            else
+            {
+                var segs = gitFileStatus.path.Split('/');
+                if (segs.Length <= 1)
+                    return;
+                pathToTrack = string.Join("/", segs.Take(segs.Length - 1));
             }
 
-            if(pathsRegistered.Contains(pathToTrack))   // Skip tree path
+            if (pathsRegistered.Contains(pathToTrack))
                 return;
-        
-            int expectedPaths = pathToTrack.Split("/").Length;
 
-            for (int i = 0; i < expectedPaths; i++) {
-                string path = string.Join("/", pathToTrack.Split("/")[..^i]);
-                string guid = AssetDatabase.GUIDFromAssetPath(path).ToString(); 
-            
+            var parts = pathToTrack.Split('/');
+            for (int i = parts.Length; i >= 1; i--)
+            {
+                string path = string.Join("/", parts.Take(i));
+                if (pathsRegistered.Contains(path))
+                    continue;
+
                 pathsRegistered.Add(path);
-            
-                if(guid != EMPTY_GUI)   // Register guid if is valid
+                string guid = AssetDatabase.GUIDFromAssetPath(path).ToString();
+                if (guid != EMPTY_GUI)
                     pathsGuidRegistered.Add(guid);
             }
         }
 
-        /// <summary> Returns a git status based given character </summary>
-        /// <param name="status">status of a git file</param>
-        private static (string status, Color statusColor, StatusType statusType) GetLabelWithColorByStatus(char status) {
-            switch (status) {
-                case 'D': return ("Deleted", new Color(0.6901961f, 0.2991235f, 0), StatusType.DELETED);
-                case 'M': return ("Modified", new Color(0,0.4693986f,0.6886792f), StatusType.MODIFIED);
-                case 'T': return ("Type changed", new Color(0,0.6557204f,0.6901961f), StatusType.TYPE_CHANGED);
-                case 'R': return ("Renamed", new Color(0.662169f, 0, 0.6901961f), StatusType.RENAMED);
-                case 'C': return ("Copied", new Color(0.6901961f, 0.6089784f, 0), StatusType.COPIED);
-                case 'A': return ("New", new Color(0.06f, 0.53f, 0f), StatusType.NEW);
-            }
-        
-            return ($"Unknown ({status})", Color.black, StatusType.UNKNOWN);
+        private static (string status, Color statusColor, StatusType statusType) GetLabelWithColorByStatus(char status)
+        {
+            return status switch
+            {
+                'D' => ("Deleted", new Color(0.75f, 0.25f, 0.18f), StatusType.DELETED),
+                'M' => ("Modified", new Color(0.14f, 0.48f, 0.74f), StatusType.MODIFIED),
+                'T' => ("Type", new Color(0.14f, 0.62f, 0.66f), StatusType.TYPE_CHANGED),
+                'R' => ("Renamed", new Color(0.58f, 0.26f, 0.68f), StatusType.RENAMED),
+                'C' => ("Copied", new Color(0.68f, 0.56f, 0.12f), StatusType.COPIED),
+                'A' => ("Added", new Color(0.18f, 0.58f, 0.28f), StatusType.NEW),
+                _ => ($"Changed ({status})", new Color(0.45f, 0.45f, 0.45f), StatusType.UNKNOWN)
+            };
         }
-    
-        /// <summary> Run a command using the terminal </summary>
-        /// <param name="argument">argument</param>
-        /// <param name="term">process to run</param>
-        public static (string result, int status) ExecuteProcessTerminal(string argument, string term) {
-            try {
-                var startInfo = new ProcessStartInfo {
+
+        /// <summary> Run a git/CLI command synchronously with full UTF-8 encoding support </summary>
+        public static (string result, int status) ExecuteProcessTerminal(string argument, string term, string standardInput = null)
+        {
+            try
+            {
+                var startInfo = new ProcessStartInfo
+                {
                     FileName = term,
                     Arguments = argument,
                     UseShellExecute = false,
                     RedirectStandardError = true,
                     RedirectStandardInput = true,
                     RedirectStandardOutput = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8,
                     CreateNoWindow = true,
-                    WorkingDirectory = Environment.CurrentDirectory
+                    WorkingDirectory = ProjectRootPath
                 };
 
-                using (var process = new Process { StartInfo = startInfo }) {
-                    process.Start();
+                using var process = new Process { StartInfo = startInfo };
+                process.Start();
 
-                    string output = process.StandardOutput.ReadToEnd();
-                    string error = process.StandardError.ReadToEnd();
-
-                    process.WaitForExit();
-
-                    if (process.ExitCode != 0) {
-                        Debug.LogError(error);
-                    }
-
-                    return (output, process.ExitCode);
+                if (standardInput != null)
+                {
+                    byte[] utf8Bytes = Encoding.UTF8.GetBytes(standardInput);
+                    process.StandardInput.BaseStream.Write(utf8Bytes, 0, utf8Bytes.Length);
+                    process.StandardInput.BaseStream.Flush();
+                    process.StandardInput.Close();
                 }
-            } catch (Exception e) {
-                Debug.LogError(e);
-                return (null, 1);
+
+                string output = process.StandardOutput.ReadToEnd();
+                string error = process.StandardError.ReadToEnd();
+                process.WaitForExit();
+
+                if (process.ExitCode != 0 && !string.IsNullOrEmpty(error))
+                {
+                    string combined = string.IsNullOrEmpty(output) ? error : $"{error}\n{output}";
+                    return (combined.Trim(), process.ExitCode);
+                }
+
+                return (output, process.ExitCode);
+            }
+            catch (Exception e)
+            {
+                Debug.LogError($"Versionator OS error running {term} {argument}: {e.Message}");
+                return (e.Message, 1);
             }
         }
 
-        /// <summary> Run a command using the terminal </summary>
-        /// <param name="argument">argument</param>
-        /// <param name="term">process to run</param>
-        public static (string result, int status) ExecuteProcessTerminal2(string argument, string term) {
-            var startInfo = new ProcessStartInfo {
+        /// <summary> Kept for API compatibility — UTF-8 safe async-streamed execution </summary>
+        public static (string result, int status) ExecuteProcessTerminal2(string argument, string term)
+        {
+            var startInfo = new ProcessStartInfo
+            {
                 FileName = term,
+                Arguments = argument,
                 UseShellExecute = false,
                 RedirectStandardError = true,
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
                 CreateNoWindow = true,
-                WorkingDirectory = Environment.CurrentDirectory
+                WorkingDirectory = ProjectRootPath
             };
-
-            var process = new Process {
-                StartInfo = startInfo
-            };
-
-            startInfo.Arguments = argument;
-            process.StartInfo = startInfo;
 
             var stdOutput = new StringBuilder();
-            string stdError = null;
+            string stdError = "";
 
-            process.OutputDataReceived +=
-                (_, args) =>
-                    stdOutput.AppendLine(args
-                        .Data); // Use AppendLine rather than Append since args.Data is one line of output, not including the newline character.
+            using var process = new Process { StartInfo = startInfo };
+            process.OutputDataReceived += (_, args) =>
+            {
+                if (args.Data != null)
+                    stdOutput.AppendLine(args.Data);
+            };
 
-            try {
+            try
+            {
                 process.Start();
                 process.BeginOutputReadLine();
                 stdError = process.StandardError.ReadToEnd();
                 process.WaitForExit();
-            } catch (Exception e) {
-                throw new Exception($"OS error while executing {term} {argument} : {e.Message}", e);
+            }
+            catch (Exception e)
+            {
+                return ($"OS error while executing {term} {argument}: {e.Message}", 1);
             }
 
-            // Return response
-            if (process.ExitCode == 0) {
+            if (process.ExitCode == 0)
                 return (stdOutput.ToString(), process.ExitCode);
-            }
-        
-            // Process error
+
             var message = new StringBuilder();
-
             if (!string.IsNullOrEmpty(stdError))
-            {
-                message.AppendLine(stdError);
-            }
+                message.AppendLine(stdError.Trim());
+            if (stdOutput.Length > 0)
+                message.AppendLine(stdOutput.ToString().Trim());
 
-            if (stdOutput.Length != 0)
-            {
-                message.AppendLine("Std output:");
-                message.AppendLine(stdOutput.ToString());
-            }
-
-            return (message.ToString(), process.ExitCode);
+            return (message.ToString().Trim(), process.ExitCode);
         }
 
         #region Git actions
-        /// <summary> Stage given files </summary>
-        /// <param name="files">files to stage</param>
-        public static bool AddFilesToStage(GitFileStatus[] files) {
-            string[] paths = files.Select(f => $"\"{f.GetFullPath()}\"").ToArray();
-            var exec = ExecuteProcessTerminal2($"add -A -- {string.Join(" ",paths)}", "git");
 
-            if (exec.status == 0) {
-                Debug.Log($"<color=green>Files staged ({paths.Length}), {exec.result}</color>");
-                return true;
+        public static void SaveProject()
+        {
+            EditorSceneManager.SaveOpenScenes();
+            AssetDatabase.SaveAssets();
+        }
+
+        public static bool AddFilesToStage(GitFileStatus[] files)
+        {
+            if (files == null || files.Length == 0)
+            {
+                SetStatus("No files selected to stage.", true);
+                return false;
             }
-        
-            Debug.LogWarning("Git add throw: "+exec.result);
+
+            string[] paths = files.Select(f => $"\"{f.path.Replace("\"", "\\\"")}\"").ToArray();
+            var exec = ExecuteProcessTerminal2($"add -A -- {string.Join(" ", paths)}", "git");
+
+            if (exec.status == 0)
+                return true;
+
+            SetStatus($"Stage failed: {FirstLine(exec.result)}", true);
+            Debug.LogWarning("Versionator git add failed: " + exec.result);
             return false;
         }
 
-        /// <summary> Add a commit to staged files </summary>
-        /// <param name="message">message of the commit</param>
-        public static bool CommitStagedFiles(string message) {
-            var exec = ExecuteProcessTerminal2($"commit -m \"{message}\"", "git");
-
-            if (exec.status != 0) {
-                Debug.LogWarning("Git commit throw: "+exec.result);
+        /// <summary> Commit staged files using UTF-8 stdin (-F -) so quotes & Turkish chars always work </summary>
+        public static bool CommitStagedFiles(string message)
+        {
+            string trimmed = (message ?? "").Trim();
+            if (string.IsNullOrEmpty(trimmed))
+            {
+                SetStatus("Please enter a commit message.", true);
+                EditorUtility.DisplayDialog("Commit message required", "Please write a short commit message before committing.", "OK");
                 return false;
             }
-        
+
+            var exec = ExecuteProcessTerminal("commit -F -", "git", trimmed + "\n");
+
+            if (exec.status != 0)
+            {
+                SetStatus($"Commit failed: {FirstLine(exec.result)}", true);
+                Debug.LogWarning("Versionator git commit failed: " + exec.result);
+                return false;
+            }
+
             PlayerPrefs.DeleteKey(PREF_KEY_COMMIT_MESSAGE);
-            Debug.Log("<color=green>Changes commited</color>");
+            SetStatus($"Committed: {FirstLine(trimmed)}");
             return true;
         }
 
-        /// <summary> Push changes to the remote repository </summary>
-        public static bool PushCommits() {
-            var gitUpstreamBranchExec = ExecuteProcessTerminal( "status -sb", "git");
-            var gitPushArg = gitUpstreamBranchExec.result.Split("\n")[0].Contains("...")	// If contains "..." means that current branch has upstream branch 
-                ? "push" : 
-                $"push -u {ORIGIN_NAME} {currentBranchName}";
-        
-            // Send changes
-            var exec = ExecuteProcessTerminal(gitPushArg, "git");
-        
-            if (exec.status == 0) {
-                Debug.Log($"<color=green>Changes pushed ✔✔✔, {exec.result}</color>");
+        public static bool PushCommits()
+        {
+            if (isDetachedHead)
+            {
+                SetStatus("Detached HEAD — switch to a local branch before pushing.", true);
+                EditorUtility.DisplayDialog("Detached HEAD", "You are not on a branch. Switch to a local branch before pushing.", "OK");
+                return false;
+            }
+
+            var (_, _, upstream) = GetAheadBehind();
+            string pushArg = !string.IsNullOrEmpty(upstream)
+                ? "push"
+                : $"push -u {ORIGIN_NAME} {currentBranchName}";
+
+            var exec = ExecuteProcessTerminal(pushArg, "git");
+            if (exec.status == 0)
+            {
+                SetStatus($"Pushed to {ORIGIN_NAME}/{currentBranchName} successfully.");
                 return true;
             }
-        
-            Debug.LogWarning("Push throw: "+exec.result);
+
+            SetStatus($"Push failed: {FirstLine(exec.result)}", true);
+            Debug.LogWarning("Versionator git push failed: " + exec.result);
             return false;
         }
 
-        /// <summary> true if given branch exist </summary>
-        /// <param name="branchName">branch name</param>
-        public static bool BranchExist(string branchName) {
-            var exec = ExecuteProcessTerminal2($"rev-parse --verify {branchName}", "git");
+        public static (bool ok, string message) PullCurrentBranch()
+        {
+            if (isDetachedHead)
+            {
+                const string msg = "Detached HEAD — switch to a local branch before pulling.";
+                SetStatus(msg, true);
+                return (false, msg);
+            }
+
+            var exec = ExecuteProcessTerminal($"pull --ff-only {ORIGIN_NAME} {currentBranchName}", "git");
+            if (exec.status == 0)
+            {
+                AssetDatabase.Refresh();
+                string okMsg = string.IsNullOrWhiteSpace(exec.result) || exec.result.Contains("Already up to date")
+                    ? "Already up to date."
+                    : $"Pulled latest changes from {ORIGIN_NAME}/{currentBranchName}.";
+                SetStatus(okMsg);
+                return (true, okMsg);
+            }
+
+            // Friendly explanation instead of dangerous --allow-unrelated-histories
+            string err = FirstLine(exec.result);
+            if (exec.result != null && exec.result.Contains("Not possible to fast-forward"))
+            {
+                err = "Local and remote diverged. Pull/merge in terminal or GitHub Desktop.";
+            }
+            SetStatus($"Pull failed: {err}", true);
+            Debug.LogWarning("Versionator git pull failed: " + exec.result);
+            return (false, err);
+        }
+
+        public static (bool ok, string message) FetchAll()
+        {
+            var exec = ExecuteProcessTerminal("fetch --all --prune", "git");
+            if (exec.status == 0)
+            {
+                SetStatus("Fetched latest status from remote.");
+                return (true, "Fetched.");
+            }
+
+            string err = FirstLine(exec.result);
+            SetStatus($"Fetch failed: {err}", true);
+            Debug.LogWarning("Versionator git fetch failed: " + exec.result);
+            return (false, err);
+        }
+
+        public static bool BranchExist(string branchName)
+        {
+            if (string.IsNullOrWhiteSpace(branchName))
+                return false;
+
+            var exec = ExecuteProcessTerminal2($"rev-parse --verify \"refs/heads/{branchName}\"", "git");
             return exec.status == 0;
         }
 
-        /// <summary> Create a new local branch </summary>
-        /// <param name="branchName">name of the new branch</param>
-        /// <param name="fromBranch">branch to fork from</param>
-        /// <param name="checkoutToBranch">switch to this branch on create?</param>
-        /// <returns></returns>
-        public static bool CreateBranch(string branchName, string fromBranch, bool checkoutToBranch) {
+        public static bool CreateBranch(string branchName, string fromBranch, bool checkoutToBranch)
+        {
+            string safeName = (branchName ?? "").Trim();
+            if (string.IsNullOrEmpty(safeName))
+                return false;
 
-            (string result, int status) exec;
-        
-            if (checkoutToBranch) {
-                exec = ExecuteProcessTerminal2($"checkout -b {branchName} {fromBranch}", "git");
-            } else {
-                exec = ExecuteProcessTerminal2($"branch {branchName} {fromBranch}", "git");
-            }
+            string arg = checkoutToBranch
+                ? $"checkout -b \"{safeName}\" \"{fromBranch}\""
+                : $"branch \"{safeName}\" \"{fromBranch}\"";
 
-            if (exec.status != 0) {
-                Debug.LogWarning($"Create file with checkout={checkoutToBranch} throw: "+exec.result);    
-            }
-        
-            return exec.status == 0;
-        }
-    
-        /// <summary> Revert changes of given files </summary>
-        /// <param name="files">files to revert</param>
-        public static bool RevertFiles(GitFileStatus[] files) {
-            string quotedPaths = "";
-            string untrackedFilesPaths = "";
-            
-            for (var i = 0; i < files.Length; i++) {
-                var file = files[i];
-                
-                if (file.statusType == StatusType.UNKNOWN) {
-                    // File is new, should be deleted
-                    if (untrackedFilesPaths.Length > 0) {
-                        untrackedFilesPaths += " ";
-                    }
-                    
-                    untrackedFilesPaths += $"\"{file.GetFullPath()}\"";
-                    continue;
-                }
-
-                if (quotedPaths.Length > 0) {
-                    quotedPaths += " ";
-                }
-                
-                quotedPaths += $"\"{file.GetFullPath()}\"";
-            }
-
-            // Revert tracked files
-            var exec = ExecuteProcessTerminal2($"checkout {quotedPaths}", "git");
-            if (exec.status != 0) {
-                Debug.LogWarning("Revert files throw: "+exec.result);
+            var exec = ExecuteProcessTerminal2(arg, "git");
+            if (exec.status != 0)
+            {
+                SetStatus($"Create branch failed: {FirstLine(exec.result)}", true);
+                Debug.LogWarning($"Versionator create branch failed: {exec.result}");
                 return false;
             }
-            Debug.Log($"Files reverted:\n{string.Join("\n",quotedPaths)}");
 
-            // Revert untracked files
-            if (untrackedFilesPaths.Length > 0) {
-                exec = ExecuteProcessTerminal2($"clean -f -q -- {string.Join(" ", untrackedFilesPaths)}", "git");
-                if (exec.status != 0) {
-                    Debug.LogWarning("Revert untracked files throw: "+exec.result);
+            SetStatus(checkoutToBranch ? $"Created & switched to {safeName}." : $"Created branch {safeName}.");
+            return true;
+        }
+
+        /// <summary> Revert tracked and/or untracked files (fixes untracked-only revert bug) </summary>
+        public static bool RevertFiles(GitFileStatus[] files)
+        {
+            if (files == null || files.Length == 0)
+                return false;
+
+            var trackedPaths = new List<string>();
+            var untrackedPaths = new List<string>();
+
+            foreach (var file in files)
+            {
+                string quoted = $"\"{file.path.Replace("\"", "\\\"")}\"";
+                if (file.trackedPathStatus == "??")
+                    untrackedPaths.Add(quoted);
+                else
+                    trackedPaths.Add(quoted);
+            }
+
+            if (trackedPaths.Count > 0)
+            {
+                var exec = ExecuteProcessTerminal2($"checkout -- {string.Join(" ", trackedPaths)}", "git");
+                if (exec.status != 0)
+                {
+                    SetStatus($"Revert failed: {FirstLine(exec.result)}", true);
+                    Debug.LogWarning("Versionator revert tracked failed: " + exec.result);
                     return false;
                 }
             }
-            Debug.Log($"Untracked Files reverted:\n{string.Join("\n",untrackedFilesPaths)}");
-        
+
+            if (untrackedPaths.Count > 0)
+            {
+                var exec = ExecuteProcessTerminal2($"clean -f -q -- {string.Join(" ", untrackedPaths)}", "git");
+                if (exec.status != 0)
+                {
+                    SetStatus($"Clean failed: {FirstLine(exec.result)}", true);
+                    Debug.LogWarning("Versionator clean untracked failed: " + exec.result);
+                    return false;
+                }
+            }
+
+            AssetDatabase.Refresh();
+            SetStatus($"Reverted {files.Length} {(files.Length == 1 ? "file" : "files")}.");
             return true;
         }
 
-        /// <summary> switch to given branch idx </summary>
-        /// <param name="branchIdx">idx of one of the cached branches </param>
-        public static bool SwitchToBranch(int branchIdx) {
-            string branchName = branches[branchIdx];
-            var exec = ExecuteProcessTerminal2($"checkout {branchName}", "git");
+        public static bool SwitchToBranch(int branchIdx)
+        {
+            if (branchIdx < 0 || branchIdx >= branches.Count)
+                return false;
 
-            if (exec.status == 0) {
-                Debug.Log($"<color=green>Checkout to {branchName}</color>");
+            string branchName = branches[branchIdx];
+            return SwitchToBranchByName(branchName);
+        }
+
+        public static bool SwitchToBranchByName(string branchName)
+        {
+            if (string.IsNullOrWhiteSpace(branchName) || branchName == NEW_BRANCH_OPTION)
+                return false;
+
+            var exec = ExecuteProcessTerminal2($"checkout \"{branchName}\"", "git");
+            if (exec.status == 0)
+            {
+                AssetDatabase.Refresh();
+                SetStatus($"Switched to {branchName}.");
                 return true;
             }
-        
-            Debug.LogWarning("Checkout branch throw: "+exec.result);
+
+            SetStatus($"Checkout failed: {FirstLine(exec.result)}", true);
+            Debug.LogWarning("Versionator checkout failed: " + exec.result);
             return false;
         }
+
         #endregion
 
-        /// <summary> Returns absolute path of a git file </summary>
-        /// <param name="gitFileStatus">file</param>
-        /// <returns></returns>
-        public static string GetFullPath(this GitFileStatus gitFileStatus) {
-            return Path.Combine(Application.dataPath.Replace("/Assets",""), gitFileStatus.path);
+        public static string GetFullPath(this GitFileStatus gitFileStatus)
+        {
+            return Path.Combine(ProjectRootPath, gitFileStatus.path);
         }
 
-        /// <summary> Run basic "git" executable in the terminal to check if git cli is installed </summary>
-        public static bool HasGitCommandLineInstalled() {
-            try {
-                ExecuteProcessTerminal2("", "git");
-            } catch(Exception e) {
-                Debug.LogError($"\"git\" was not detected on the system path, please install it before use Versionator, https://git-scm.com/download \n{e.Message}");
-                return false;
+        /// <summary> Cached check for git CLI availability (avoids spawning git on every asset import) </summary>
+        public static bool HasGitCommandLineInstalled()
+        {
+            if (_hasGitInstalled.HasValue)
+                return _hasGitInstalled.Value;
+
+            try
+            {
+                var res = ExecuteProcessTerminal("--version", "git");
+                _hasGitInstalled = res.status == 0;
+            }
+            catch
+            {
+                _hasGitInstalled = false;
             }
 
-            return true;
+            if (!_hasGitInstalled.Value)
+                Debug.LogError("\"git\" was not detected on PATH. Please install Git: https://git-scm.com/download");
+
+            return _hasGitInstalled.Value;
         }
-        
-        public static string DecodeGitEscapedPath(string input) {
+
+        public static string DecodeGitEscapedPath(string input)
+        {
             return Regex.Replace(input, @"(?:\\\d{3})+", match =>
             {
                 string[] octalValues = Regex.Matches(match.Value, @"\\(\d{3})")
@@ -690,6 +830,14 @@ namespace Versionator.Editor
                 return Encoding.UTF8.GetString(bytes);
             });
         }
-    }
 
+        private static string FirstLine(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+                return "Unknown error";
+
+            var lines = text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            return lines.Length > 0 ? lines[0].Trim() : "Unknown error";
+        }
+    }
 }
