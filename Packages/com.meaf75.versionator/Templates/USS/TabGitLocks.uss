@@ -1,0 +1,53 @@
+.locks-root {
+    flex-grow: 1;
+}
+
+.lock-row {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding-left: 8px;
+    padding-right: 6px;
+    height: 26px;
+}
+
+.lock-row-left {
+    flex-direction: row;
+    align-items: center;
+    flex-shrink: 1;
+}
+
+.lock-row-right {
+    flex-direction: row;
+    align-items: center;
+    flex-shrink: 0;
+}
+
+.lock-badge {
+    font-size: 9px;
+    -unity-font-style: bold;
+    padding: 1px 5px;
+    border-radius: 3px;
+    margin-right: 6px;
+    color: white;
+    background-color: rgb(204, 122, 26);
+}
+
+.lock-badge-mine {
+    background-color: rgb(46, 143, 76);
+}
+
+.lock-badge-other {
+    background-color: rgb(204, 122, 26);
+}
+
+.lock-path {
+    flex-shrink: 1;
+    -unity-text-align: middle-left;
+}
+
+.lock-owner {
+    font-size: 11px;
+    color: rgb(199, 199, 199);
+    margin-right: 8px;
+}

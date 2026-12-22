@@ -1,0 +1,17 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="False">
+    <Style src="project://database/Packages/com.meaf75.versionator/Templates/USS/TabGitLocks.uss?fileID=7433441132597879392&amp;guid=dbbe3ca1e77b8ab448587210799de762&amp;type=3#TabGitLocks" />
+    <ui:VisualElement class="locks-root">
+        <ui:VisualElement class="toolbar-row">
+            <ui:VisualElement class="toolbar-left">
+                <ui:Button text="Refresh Locks" name="button-refresh-locks" class="small-btn" />
+                <ui:Button text="Lock Selected Asset" name="button-lock-selected" tooltip="Lock the currently selected asset in Unity's Project window via Git LFS" class="small-btn" />
+            </ui:VisualElement>
+            <ui:Label text="0 active locks" name="label-locks-summary" class="count-label" />
+        </ui:VisualElement>
+
+        <ui:VisualElement class="list-wrapper">
+            <ui:ListView focusable="true" name="list-view-locks" fixed-item-height="26" selection-type="Single" show-alternating-row-backgrounds="ContentOnly" class="files-list" />
+            <ui:Label text="No active Git LFS locks." name="label-locks-empty" class="empty-state display-none" />
+        </ui:VisualElement>
+    </ui:VisualElement>
+</ui:UXML>
