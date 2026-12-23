@@ -26,13 +26,25 @@ namespace Versionator.Editor
             window = GetWindow<VersionatorWindow>(typeof(VersionatorWindow));
             Texture icon = AssetDatabase.LoadAssetAtPath<Texture>($"{Versionator.GetPluginPath(window)}/Icons/git-48.png");
             window.titleContent = new GUIContent("Versionator", icon);
-            window.minSize = new Vector2(640, 320);
+            window.minSize = new Vector2(680, 340);
         }
 
         private void OnEnable()
         {
             window = this;
+            Versionator.OnBusyStateChanged -= HandleBusyChanged;
+            Versionator.OnBusyStateChanged += HandleBusyChanged;
             DrawWindow(true);
+        }
+
+        private void OnDisable()
+        {
+            Versionator.OnBusyStateChanged -= HandleBusyChanged;
+        }
+
+        private static void HandleBusyChanged()
+        {
+            UpdateHeaderSyncAndStatus();
         }
 
         void IHasCustomMenu.AddItemsToMenu(GenericMenu menu)
@@ -75,7 +87,7 @@ namespace Versionator.Editor
 
             VersionatorWindowTemplate.RegisterElements(rootVisualElement);
 
-            // Tabs
+            // Tabs (Changes / Commits / Locks)
             for (int i = 0; i < VersionatorWindowTemplate.tabs.Length; i++)
             {
                 int idx = i;
@@ -87,7 +99,6 @@ namespace Versionator.Editor
                 tab.RegisterCallback<ClickEvent>(_ => SwitchTab(idx));
             }
 
-            // Header branch & safe dropdown (never crashes on detached HEAD)
             if (VersionatorWindowTemplate.labelBranch != null)
                 VersionatorWindowTemplate.labelBranch.text = Versionator.currentBranchName;
 
@@ -95,17 +106,13 @@ namespace Versionator.Editor
             {
                 VersionatorWindowTemplate.dropdownBranches.choices = Versionator.branches;
                 if (!Versionator.isDetachedHead && Versionator.currentBranchOptionIdx >= 0 && Versionator.currentBranchOptionIdx < Versionator.branches.Count)
-                {
                     VersionatorWindowTemplate.dropdownBranches.SetValueWithoutNotify(Versionator.branches[Versionator.currentBranchOptionIdx]);
-                }
                 else
-                {
                     VersionatorWindowTemplate.dropdownBranches.SetValueWithoutNotify("Select branch...");
-                }
+
                 VersionatorWindowTemplate.dropdownBranches.RegisterValueChangedCallback(OnChangeDropdownOptionValue);
             }
 
-            // Detached HEAD warning banner + quick fix
             if (VersionatorWindowTemplate.detachedBanner != null)
             {
                 bool showBanner = Versionator.isDetachedHead;
@@ -133,7 +140,6 @@ namespace Versionator.Editor
                 }
             }
 
-            // Refresh button
             if (VersionatorWindowTemplate.refreshButton != null)
             {
                 VersionatorWindowTemplate.refreshButton.RegisterCallback<ClickEvent>(_ =>
@@ -152,25 +158,23 @@ namespace Versionator.Editor
 
         public static void UpdateHeaderSyncAndStatus()
         {
+            if (VersionatorWindowTemplate.labelBusyIndicator != null)
+            {
+                VersionatorWindowTemplate.labelBusyIndicator.EnableInClassList(Classes.DisplayNoneClass, !Versionator.isBusy);
+                VersionatorWindowTemplate.labelBusyIndicator.text = Versionator.isBusy ? $"⏳ {Versionator.busyLabel}" : "";
+            }
+
             if (VersionatorWindowTemplate.labelSyncBadge != null)
             {
                 var (ahead, behind, upstream) = Versionator.GetAheadBehind();
                 if (Versionator.isDetachedHead)
-                {
                     VersionatorWindowTemplate.labelSyncBadge.text = "Detached HEAD";
-                }
                 else if (string.IsNullOrEmpty(upstream))
-                {
                     VersionatorWindowTemplate.labelSyncBadge.text = "Local only";
-                }
                 else if (ahead == 0 && behind == 0)
-                {
                     VersionatorWindowTemplate.labelSyncBadge.text = "Up to date";
-                }
                 else
-                {
                     VersionatorWindowTemplate.labelSyncBadge.text = $"↑{ahead}  ↓{behind}";
-                }
             }
 
             if (VersionatorWindowTemplate.labelStatusBar != null)
@@ -179,7 +183,11 @@ namespace Versionator.Editor
                 bar.RemoveFromClassList(Classes.StatusErrorClass);
                 bar.RemoveFromClassList(Classes.StatusOkClass);
 
-                if (string.IsNullOrEmpty(Versionator.lastStatusMessage))
+                if (Versionator.isBusy)
+                {
+                    bar.text = Versionator.busyLabel;
+                }
+                else if (string.IsNullOrEmpty(Versionator.lastStatusMessage))
                 {
                     bar.text = Versionator.isDetachedHead
                         ? "Warning: Detached HEAD — switch back to a local branch."
@@ -214,7 +222,6 @@ namespace Versionator.Editor
             if (currentTab == tabIdx)
                 return;
 
-            // Save draft commit message before leaving Changes tab
             if (currentTab == 0 && currentTabTemplate != null)
             {
                 string draft = TabGitChangesTemplate.GetCommitMessage(currentTabTemplate);
@@ -223,10 +230,12 @@ namespace Versionator.Editor
             }
 
             if (currentTab >= 0 && currentTab < VersionatorWindowTemplate.tabs.Length)
-                VersionatorWindowTemplate.tabs[currentTab].RemoveFromClassList(Classes.SelectedTabClass);
+                VersionatorWindowTemplate.tabs[currentTab]?.RemoveFromClassList(Classes.SelectedTabClass);
 
             currentTab = tabIdx;
-            VersionatorWindowTemplate.tabs[currentTab].AddToClassList(Classes.SelectedTabClass);
+            if (currentTab >= 0 && currentTab < VersionatorWindowTemplate.tabs.Length)
+                VersionatorWindowTemplate.tabs[currentTab]?.AddToClassList(Classes.SelectedTabClass);
+
             LoadTab(currentTab);
         }
 
@@ -236,9 +245,12 @@ namespace Versionator.Editor
                 return;
 
             VersionatorWindowTemplate.tabContent.Clear();
-            currentTabTemplate = tabIdx == 0
-                ? TabGitChangesTemplate.RenderTemplate(this, VersionatorWindowTemplate.tabContent)
-                : TabGitCommits.RenderTemplate(this, VersionatorWindowTemplate.tabContent);
+            currentTabTemplate = tabIdx switch
+            {
+                0 => TabGitChangesTemplate.RenderTemplate(this, VersionatorWindowTemplate.tabContent),
+                1 => TabGitCommits.RenderTemplate(this, VersionatorWindowTemplate.tabContent),
+                _ => TabGitLocks.RenderTemplate(this, VersionatorWindowTemplate.tabContent)
+            };
 
             if (currentTabTemplate != null)
                 currentTabTemplate.AddToClassList(Classes.FullHeightClass);
@@ -267,8 +279,7 @@ namespace Versionator.Editor
                 EditorUtility.DisplayDialog(
                     "Error switching branch",
                     $"Could not switch to '{Versionator.branches[selectedIdx]}'.\n\n{Versionator.lastStatusMessage}",
-                    "OK"
-                );
+                    "OK");
                 RestoreBranchDropdownSelection();
                 UpdateHeaderSyncAndStatus();
                 return;

@@ -149,6 +149,7 @@
 .status-bar {
     flex-direction: row;
     align-items: center;
+    justify-content: space-between;
     padding: 3px 8px;
     border-top-width: 1px;
     border-top-color: rgba(0, 0, 0, 0.35);
@@ -160,6 +161,18 @@
     font-size: 11px;
     color: rgba(205, 205, 205, 0.8);
     flex-grow: 1;
+    flex-shrink: 1;
+}
+
+.busy-badge {
+    font-size: 10px;
+    -unity-font-style: bold;
+    padding: 1px 6px;
+    border-radius: 3px;
+    background-color: rgba(62, 138, 224, 0.35);
+    color: rgb(225, 240, 255);
+    margin-left: 8px;
+    flex-shrink: 0;
 }
 
 .status-ok {

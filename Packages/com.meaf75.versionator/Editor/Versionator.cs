@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -43,6 +44,17 @@ namespace Versionator.Editor
         public string guid;
     }
 
+    /// <summary> Represents an active Git LFS file lock </summary>
+    public struct GitLfsLock
+    {
+        public string id;
+        public string path;
+        public string owner;
+        public string lockedAt;
+        public bool isMine;
+        public string guid;
+    }
+
     /// <summary> Class in charge of all git operations </summary>
     [InitializeOnLoad]
     public static class Versionator
@@ -51,6 +63,7 @@ namespace Versionator.Editor
         public const string NEW_BRANCH_OPTION = "New branch...";
         public const string ORIGIN_NAME = "origin";
         public const string PREF_KEY_COMMIT_MESSAGE = "versionator_commit_msg_backup";
+        public const string PREF_KEY_GROUP_META = "versionator_group_meta";
 
         private static readonly string[] StatusIcons =
         {
@@ -66,8 +79,12 @@ namespace Versionator.Editor
 
         private const string MODIFIED_FOLDER_ICON_NAME = "sv_icon_dot1_pix16_gizmo";
         private const string ICON_NAME_IGNORED = "CollabExclude Icon";
+        private const string ICON_NAME_LOCKED = "IN LockButton on";
 
         public static List<GitFileStatus> filesStatus = new List<GitFileStatus>();
+        public static List<GitLfsLock> lfsLocks = new List<GitLfsLock>();
+        private static readonly Dictionary<string, GitLfsLock> _locksByPath = new Dictionary<string, GitLfsLock>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, GitLfsLock> _locksByGuid = new Dictionary<string, GitLfsLock>();
 
         public static string pluginPath = "Packages/com.meaf75.versionator";
         public static string currentBranchName = "";
@@ -88,14 +105,40 @@ namespace Versionator.Editor
         public static int newBranchOptionIdx = -1;
 
         public static bool isGitRepository;
+        public static bool isBusy;
+        public static string busyLabel = "";
+        public static event Action OnBusyStateChanged;
 
         public static string lastStatusMessage = "";
         public static bool lastStatusIsError;
 
         private static bool? _hasGitInstalled;
+        private static bool? _hasGitLfsInstalled;
+        private static string _cachedGitUserName;
 
         public static string ProjectRootPath => Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
         public static string RootGitIgnoreFilePath => Path.Combine(ProjectRootPath, ".gitignore");
+
+        [Serializable]
+        private class LfsLockOwnerDto
+        {
+            public string name;
+        }
+
+        [Serializable]
+        private class LfsLockDto
+        {
+            public string id;
+            public string path;
+            public string locked_at;
+            public LfsLockOwnerDto owner;
+        }
+
+        [Serializable]
+        private class LfsLockListWrapper
+        {
+            public LfsLockDto[] locks;
+        }
 
         private static readonly Dictionary<string, string> UnmergedStatus = new()
         {
@@ -124,7 +167,26 @@ namespace Versionator.Editor
             lastStatusIsError = isError;
         }
 
-        /// <summary> Draw git status icon over the project window items </summary>
+        public static void SetBusy(bool busy, string label = "")
+        {
+            isBusy = busy;
+            busyLabel = busy ? (label ?? "Working...") : "";
+            OnBusyStateChanged?.Invoke();
+        }
+
+        public static bool TryGetLock(string path, out GitLfsLock lockInfo)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                lockInfo = default;
+                return false;
+            }
+
+            string normalized = path.Replace('\\', '/');
+            return _locksByPath.TryGetValue(normalized, out lockInfo);
+        }
+
+        /// <summary> Draw git status & LFS lock icon over the project window items </summary>
         private static void ProjectWindowItemOnGUI(string guid, Rect rect)
         {
             if (guid == EMPTY_GUI || filesStatus == null)
@@ -132,6 +194,7 @@ namespace Versionator.Editor
 
             var versionedItemIdx = filesStatus.FindIndex(f => f.guid == guid);
             int modifiedFolderIdx = pathsGuidRegistered.IndexOf(guid);
+            bool isLocked = _locksByGuid.TryGetValue(guid, out var lockInfo);
             string assetPath = AssetDatabase.GUIDToAssetPath(guid);
             string iconName = "";
 
@@ -161,38 +224,49 @@ namespace Versionator.Editor
                 }
             }
 
-            if (versionedItemIdx == -1 && modifiedFolderIdx == -1 && iconName.Length == 0)
-                return;
-
             bool isSmallItem = rect.width > rect.height;
-            float size = isSmallItem ? 10 : rect.width * 0.4f;
-            var iconSize = new Rect(rect.x, rect.y, size, size);
+            float size = isSmallItem ? 11 : Mathf.Min(18f, rect.width * 0.36f);
 
-            if (iconName.Length == 0)
+            if (versionedItemIdx != -1 || modifiedFolderIdx != -1 || iconName.Length > 0)
             {
-                iconName = versionedItemIdx != -1
-                    ? StatusIcons[(int)filesStatus[versionedItemIdx].statusType]
-                    : MODIFIED_FOLDER_ICON_NAME;
+                var iconSize = new Rect(rect.x, rect.y, size, size);
+                if (iconName.Length == 0)
+                {
+                    iconName = versionedItemIdx != -1
+                        ? StatusIcons[(int)filesStatus[versionedItemIdx].statusType]
+                        : MODIFIED_FOLDER_ICON_NAME;
+                }
+
+                var icon = EditorGUIUtility.IconContent(iconName);
+                if (icon != null && icon.image != null)
+                    GUI.DrawTexture(iconSize, icon.image);
             }
 
-            var icon = EditorGUIUtility.IconContent(iconName);
-            if (icon != null && icon.image != null)
-                GUI.DrawTexture(iconSize, icon.image);
+            if (isLocked)
+            {
+                var lockIcon = EditorGUIUtility.IconContent(ICON_NAME_LOCKED);
+                if (lockIcon != null && lockIcon.image != null)
+                {
+                    float lockSize = isSmallItem ? 12 : Mathf.Min(18f, rect.width * 0.35f);
+                    var lockRect = new Rect(rect.xMax - lockSize - 2, rect.y + (rect.height - lockSize) * 0.5f, lockSize, lockSize);
+                    var prev = GUI.color;
+                    GUI.color = lockInfo.isMine ? new Color(0.42f, 0.85f, 0.52f) : new Color(1f, 0.72f, 0.25f);
+                    GUI.DrawTexture(lockRect, lockIcon.image);
+                    GUI.color = prev;
+                }
+            }
         }
 
-        /// <summary> Returns list of local branches excluding UI sentinel entries </summary>
         public static List<string> GetLocalBranchesOnly()
         {
             return branches.Where(b => !string.IsNullOrWhiteSpace(b) && b != NEW_BRANCH_OPTION).ToList();
         }
 
-        /// <summary> Pull & parse all branch data safely (never includes remotes/origin/*) </summary>
         public static void LoadData(VersionatorWindow window)
         {
             if (window != null)
                 pluginPath = GetPluginPath(window);
 
-            // Detect current branch (empty means detached HEAD or unborn branch)
             var currBranchExec = ExecuteProcessTerminal("branch --show-current", "git");
             string detectedBranch = (currBranchExec.result ?? "").Trim();
 
@@ -212,7 +286,6 @@ namespace Versionator.Editor
                 currentBranchName = detectedBranch;
             }
 
-            // Local branches only — avoids selecting remotes/origin/* and detaching HEAD
             var branchesExec = ExecuteProcessTerminal("branch --format=\"%(refname:short)\"", "git");
             var localBranches = new List<string>();
 
@@ -236,7 +309,6 @@ namespace Versionator.Editor
             newBranchOptionIdx = branches.Count - 1;
         }
 
-        /// <summary> Returns (ahead, behind, upstream) for current branch </summary>
         public static (int ahead, int behind, string upstream) GetAheadBehind()
         {
             int ahead = 0;
@@ -267,10 +339,27 @@ namespace Versionator.Editor
             return (ahead, behind, upstream);
         }
 
-        /// <summary> Cache and parse "git status -u -s" safely </summary>
+        public static int GetStashCount()
+        {
+            var exec = ExecuteProcessTerminal("stash list", "git");
+            if (exec.status != 0 || string.IsNullOrWhiteSpace(exec.result))
+                return 0;
+
+            return exec.result.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Length;
+        }
+
+        public static string GetGitUserName()
+        {
+            if (_cachedGitUserName != null)
+                return _cachedGitUserName;
+
+            var exec = ExecuteProcessTerminal("config user.name", "git");
+            _cachedGitUserName = exec.status == 0 ? (exec.result ?? "").Trim() : "";
+            return _cachedGitUserName;
+        }
+
         public static void RefreshFilesStatus()
         {
-            // Preserve selection state across refreshes
             var previouslySelected = new HashSet<string>(
                 filesStatus?.Where(f => f.isSelected).Select(f => f.path) ?? Enumerable.Empty<string>()
             );
@@ -298,6 +387,31 @@ namespace Versionator.Editor
                 AddNewTrackedPath(trackStatus);
                 filesStatus.Add(trackStatus);
             }
+        }
+
+        /// <summary> Given a list of selected files, returns expanded list including sibling .meta files when grouping is enabled </summary>
+        public static GitFileStatus[] ExpandWithSiblingMeta(GitFileStatus[] selected, bool includeSiblingMeta)
+        {
+            if (!includeSiblingMeta || selected == null || selected.Length == 0)
+                return selected ?? Array.Empty<GitFileStatus>();
+
+            var byPath = new Dictionary<string, GitFileStatus>(StringComparer.Ordinal);
+            foreach (var f in filesStatus)
+                byPath[f.path] = f;
+
+            var result = new Dictionary<string, GitFileStatus>(StringComparer.Ordinal);
+            foreach (var f in selected)
+            {
+                result[f.path] = f;
+                if (!f.path.EndsWith(".meta", StringComparison.OrdinalIgnoreCase))
+                {
+                    string metaPath = f.path + ".meta";
+                    if (byPath.TryGetValue(metaPath, out var metaStatus))
+                        result[metaPath] = metaStatus;
+                }
+            }
+
+            return result.Values.ToArray();
         }
 
         public static async void ProcessIgnoredFiles()
@@ -462,11 +576,12 @@ namespace Versionator.Editor
             };
         }
 
-        /// <summary> Run a git/CLI command synchronously with full UTF-8 encoding support </summary>
-        public static (string result, int status) ExecuteProcessTerminal(string argument, string term, string standardInput = null)
+        /// <summary> Run a CLI command synchronously with full UTF-8 support (safe on background threads too) </summary>
+        public static (string result, int status) ExecuteProcessTerminal(string argument, string term, string standardInput = null, string workingDirectory = null)
         {
             try
             {
+                string cwd = workingDirectory ?? ProjectRootPath;
                 var startInfo = new ProcessStartInfo
                 {
                     FileName = term,
@@ -478,7 +593,7 @@ namespace Versionator.Editor
                     StandardOutputEncoding = Encoding.UTF8,
                     StandardErrorEncoding = Encoding.UTF8,
                     CreateNoWindow = true,
-                    WorkingDirectory = ProjectRootPath
+                    WorkingDirectory = cwd
                 };
 
                 using var process = new Process { StartInfo = startInfo };
@@ -506,12 +621,17 @@ namespace Versionator.Editor
             }
             catch (Exception e)
             {
-                Debug.LogError($"Versionator OS error running {term} {argument}: {e.Message}");
                 return (e.Message, 1);
             }
         }
 
-        /// <summary> Kept for API compatibility — UTF-8 safe async-streamed execution </summary>
+        /// <summary> Run a CLI command asynchronously off the Unity main thread </summary>
+        public static Task<(string result, int status)> ExecuteProcessTerminalAsync(string argument, string term, string standardInput = null)
+        {
+            string cwd = ProjectRootPath;
+            return Task.Run(() => ExecuteProcessTerminal(argument, term, standardInput, cwd));
+        }
+
         public static (string result, int status) ExecuteProcessTerminal2(string argument, string term)
         {
             var startInfo = new ProcessStartInfo
@@ -562,7 +682,7 @@ namespace Versionator.Editor
             return (message.ToString().Trim(), process.ExitCode);
         }
 
-        #region Git actions
+        #region Git actions (sync + async)
 
         public static void SaveProject()
         {
@@ -589,7 +709,6 @@ namespace Versionator.Editor
             return false;
         }
 
-        /// <summary> Commit staged files using UTF-8 stdin (-F -) so quotes & Turkish chars always work </summary>
         public static bool CommitStagedFiles(string message)
         {
             string trimmed = (message ?? "").Trim();
@@ -614,6 +733,330 @@ namespace Versionator.Editor
             return true;
         }
 
+        public static async Task<bool> PushCommitsAsync()
+        {
+            if (isDetachedHead)
+            {
+                SetStatus("Detached HEAD — switch to a local branch before pushing.", true);
+                EditorUtility.DisplayDialog("Detached HEAD", "You are not on a branch. Switch to a local branch before pushing.", "OK");
+                return false;
+            }
+
+            string branch = currentBranchName;
+            var (_, _, upstream) = GetAheadBehind();
+            string pushArg = !string.IsNullOrEmpty(upstream)
+                ? "push"
+                : $"push -u {ORIGIN_NAME} \"{branch}\"";
+
+            SetBusy(true, $"Pushing to {branch}...");
+            try
+            {
+                var exec = await ExecuteProcessTerminalAsync(pushArg, "git");
+                if (exec.status == 0)
+                {
+                    SetStatus($"Pushed to {ORIGIN_NAME}/{branch} successfully.");
+                    return true;
+                }
+
+                SetStatus($"Push failed: {FirstLine(exec.result)}", true);
+                Debug.LogWarning("Versionator git push failed: " + exec.result);
+                return false;
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        public static async Task<(bool ok, string message)> PullCurrentBranchAsync()
+        {
+            if (isDetachedHead)
+            {
+                const string msg = "Detached HEAD — switch to a local branch before pulling.";
+                SetStatus(msg, true);
+                return (false, msg);
+            }
+
+            string branch = currentBranchName;
+            SetBusy(true, $"Pulling from {branch}...");
+            try
+            {
+                var exec = await ExecuteProcessTerminalAsync($"pull --ff-only {ORIGIN_NAME} \"{branch}\"", "git");
+                if (exec.status == 0)
+                {
+                    AssetDatabase.Refresh();
+                    string okMsg = string.IsNullOrWhiteSpace(exec.result) || exec.result.Contains("Already up to date")
+                        ? "Already up to date."
+                        : $"Pulled latest changes from {ORIGIN_NAME}/{branch}.";
+                    SetStatus(okMsg);
+                    return (true, okMsg);
+                }
+
+                string err = FirstLine(exec.result);
+                if (exec.result != null && exec.result.Contains("Not possible to fast-forward"))
+                    err = "Local and remote diverged. Pull/merge in terminal or GitHub Desktop.";
+
+                SetStatus($"Pull failed: {err}", true);
+                Debug.LogWarning("Versionator git pull failed: " + exec.result);
+                return (false, err);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        public static async Task<(bool ok, string message)> FetchAllAsync()
+        {
+            SetBusy(true, "Fetching remote...");
+            try
+            {
+                var exec = await ExecuteProcessTerminalAsync("fetch --all --prune", "git");
+                if (exec.status == 0)
+                {
+                    SetStatus("Fetched latest status from remote.");
+                    return (true, "Fetched.");
+                }
+
+                string err = FirstLine(exec.result);
+                SetStatus($"Fetch failed: {err}", true);
+                Debug.LogWarning("Versionator git fetch failed: " + exec.result);
+                return (false, err);
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        public static async Task<bool> StashSaveAsync(string message)
+        {
+            string label = string.IsNullOrWhiteSpace(message)
+                ? $"WIP {DateTime.Now:yyyy-MM-dd HH:mm}"
+                : message.Trim();
+
+            SetBusy(true, "Stashing changes...");
+            try
+            {
+                var exec = await ExecuteProcessTerminalAsync($"stash push -u -m \"{label.Replace("\"", "\\\"")}\"", "git");
+                if (exec.status == 0)
+                {
+                    AssetDatabase.Refresh();
+                    SetStatus($"Stashed: {label}");
+                    return true;
+                }
+
+                SetStatus($"Stash failed: {FirstLine(exec.result)}", true);
+                Debug.LogWarning("Versionator stash failed: " + exec.result);
+                return false;
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        public static async Task<bool> StashPopAsync()
+        {
+            SetBusy(true, "Applying stash...");
+            try
+            {
+                var exec = await ExecuteProcessTerminalAsync("stash pop", "git");
+                AssetDatabase.Refresh();
+                if (exec.status == 0)
+                {
+                    SetStatus("Applied latest stash.");
+                    return true;
+                }
+
+                SetStatus($"Stash pop failed: {FirstLine(exec.result)}", true);
+                Debug.LogWarning("Versionator stash pop failed: " + exec.result);
+                return false;
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        public static async Task<bool> UndoLastCommitSoftAsync()
+        {
+            SetBusy(true, "Undoing last commit...");
+            try
+            {
+                var exec = await ExecuteProcessTerminalAsync("reset --soft HEAD~1", "git");
+                if (exec.status == 0)
+                {
+                    SetStatus("Last commit undone — files kept in Changes.");
+                    return true;
+                }
+
+                SetStatus($"Undo failed: {FirstLine(exec.result)}", true);
+                Debug.LogWarning("Versionator undo commit failed: " + exec.result);
+                return false;
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        #endregion
+
+        #region Git LFS File Locking
+
+        public static bool HasGitLfsInstalled()
+        {
+            if (_hasGitLfsInstalled.HasValue)
+                return _hasGitLfsInstalled.Value;
+
+            var exec = ExecuteProcessTerminal("lfs version", "git");
+            _hasGitLfsInstalled = exec.status == 0;
+            return _hasGitLfsInstalled.Value;
+        }
+
+        public static async Task<bool> RefreshLfsLocksAsync()
+        {
+            if (!HasGitLfsInstalled())
+            {
+                lfsLocks = new List<GitLfsLock>();
+                _locksByPath.Clear();
+                _locksByGuid.Clear();
+                return false;
+            }
+
+            SetBusy(true, "Loading LFS locks...");
+            try
+            {
+                string myName = GetGitUserName();
+                var exec = await ExecuteProcessTerminalAsync("lfs locks --json", "git");
+
+                lfsLocks = new List<GitLfsLock>();
+                _locksByPath.Clear();
+                _locksByGuid.Clear();
+
+                if (exec.status != 0)
+                {
+                    SetStatus($"LFS locks check failed: {FirstLine(exec.result)}", true);
+                    return false;
+                }
+
+                string rawJson = (exec.result ?? "").Trim();
+                if (!string.IsNullOrEmpty(rawJson) && rawJson != "[]" && rawJson != "null")
+                {
+                    var wrapped = JsonUtility.FromJson<LfsLockListWrapper>($"{{\"locks\":{rawJson}}}");
+                    if (wrapped?.locks != null)
+                    {
+                        foreach (var dto in wrapped.locks)
+                        {
+                            if (dto == null || string.IsNullOrEmpty(dto.path))
+                                continue;
+
+                            string normPath = dto.path.Replace('\\', '/');
+                            string ownerName = dto.owner?.name ?? "Unknown";
+                            string guid = AssetDatabase.GUIDFromAssetPath(normPath).ToString();
+
+                            var entry = new GitLfsLock
+                            {
+                                id = dto.id ?? "",
+                                path = normPath,
+                                owner = ownerName,
+                                lockedAt = dto.locked_at ?? "",
+                                isMine = !string.IsNullOrEmpty(myName) && string.Equals(ownerName, myName, StringComparison.OrdinalIgnoreCase),
+                                guid = guid
+                            };
+
+                            lfsLocks.Add(entry);
+                            _locksByPath[normPath] = entry;
+                            if (!string.IsNullOrEmpty(guid) && guid != EMPTY_GUI)
+                                _locksByGuid[guid] = entry;
+                        }
+                    }
+                }
+
+                EditorApplication.RepaintProjectWindow();
+                SetStatus($"Loaded {lfsLocks.Count} LFS {(lfsLocks.Count == 1 ? "lock" : "locks")}.");
+                return true;
+            }
+            catch (Exception e)
+            {
+                SetStatus($"LFS parse error: {e.Message}", true);
+                return false;
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        public static async Task<bool> LockFileAsync(string assetPath)
+        {
+            if (!HasGitLfsInstalled())
+            {
+                EditorUtility.DisplayDialog("Git LFS not found", "Please install Git LFS to lock files.", "OK");
+                return false;
+            }
+
+            string normPath = (assetPath ?? "").Replace('\\', '/');
+            if (string.IsNullOrEmpty(normPath))
+                return false;
+
+            SetBusy(true, $"Locking {Path.GetFileName(normPath)}...");
+            try
+            {
+                var exec = await ExecuteProcessTerminalAsync($"lfs lock \"{normPath.Replace("\"", "\\\"")}\"", "git");
+                if (exec.status == 0)
+                {
+                    SetStatus($"Locked: {normPath}");
+                    await RefreshLfsLocksAsync();
+                    return true;
+                }
+
+                SetStatus($"Lock failed: {FirstLine(exec.result)}", true);
+                Debug.LogWarning("Versionator lfs lock failed: " + exec.result);
+                return false;
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        public static async Task<bool> UnlockFileAsync(string assetPath, bool force = false)
+        {
+            if (!HasGitLfsInstalled())
+                return false;
+
+            string normPath = (assetPath ?? "").Replace('\\', '/');
+            if (string.IsNullOrEmpty(normPath))
+                return false;
+
+            SetBusy(true, $"Unlocking {Path.GetFileName(normPath)}...");
+            try
+            {
+                string flag = force ? " --force" : "";
+                var exec = await ExecuteProcessTerminalAsync($"lfs unlock{flag} \"{normPath.Replace("\"", "\\\"")}\"", "git");
+                if (exec.status == 0)
+                {
+                    SetStatus($"Unlocked: {normPath}");
+                    await RefreshLfsLocksAsync();
+                    return true;
+                }
+
+                SetStatus($"Unlock failed: {FirstLine(exec.result)}", true);
+                Debug.LogWarning("Versionator lfs unlock failed: " + exec.result);
+                return false;
+            }
+            finally
+            {
+                SetBusy(false);
+            }
+        }
+
+        #endregion
+
+        #region Branch & Revert operations
+
         public static bool PushCommits()
         {
             if (isDetachedHead)
@@ -626,7 +1069,7 @@ namespace Versionator.Editor
             var (_, _, upstream) = GetAheadBehind();
             string pushArg = !string.IsNullOrEmpty(upstream)
                 ? "push"
-                : $"push -u {ORIGIN_NAME} {currentBranchName}";
+                : $"push -u {ORIGIN_NAME} \"{currentBranchName}\"";
 
             var exec = ExecuteProcessTerminal(pushArg, "git");
             if (exec.status == 0)
@@ -638,52 +1081,6 @@ namespace Versionator.Editor
             SetStatus($"Push failed: {FirstLine(exec.result)}", true);
             Debug.LogWarning("Versionator git push failed: " + exec.result);
             return false;
-        }
-
-        public static (bool ok, string message) PullCurrentBranch()
-        {
-            if (isDetachedHead)
-            {
-                const string msg = "Detached HEAD — switch to a local branch before pulling.";
-                SetStatus(msg, true);
-                return (false, msg);
-            }
-
-            var exec = ExecuteProcessTerminal($"pull --ff-only {ORIGIN_NAME} {currentBranchName}", "git");
-            if (exec.status == 0)
-            {
-                AssetDatabase.Refresh();
-                string okMsg = string.IsNullOrWhiteSpace(exec.result) || exec.result.Contains("Already up to date")
-                    ? "Already up to date."
-                    : $"Pulled latest changes from {ORIGIN_NAME}/{currentBranchName}.";
-                SetStatus(okMsg);
-                return (true, okMsg);
-            }
-
-            // Friendly explanation instead of dangerous --allow-unrelated-histories
-            string err = FirstLine(exec.result);
-            if (exec.result != null && exec.result.Contains("Not possible to fast-forward"))
-            {
-                err = "Local and remote diverged. Pull/merge in terminal or GitHub Desktop.";
-            }
-            SetStatus($"Pull failed: {err}", true);
-            Debug.LogWarning("Versionator git pull failed: " + exec.result);
-            return (false, err);
-        }
-
-        public static (bool ok, string message) FetchAll()
-        {
-            var exec = ExecuteProcessTerminal("fetch --all --prune", "git");
-            if (exec.status == 0)
-            {
-                SetStatus("Fetched latest status from remote.");
-                return (true, "Fetched.");
-            }
-
-            string err = FirstLine(exec.result);
-            SetStatus($"Fetch failed: {err}", true);
-            Debug.LogWarning("Versionator git fetch failed: " + exec.result);
-            return (false, err);
         }
 
         public static bool BranchExist(string branchName)
@@ -717,7 +1114,6 @@ namespace Versionator.Editor
             return true;
         }
 
-        /// <summary> Revert tracked and/or untracked files (fixes untracked-only revert bug) </summary>
         public static bool RevertFiles(GitFileStatus[] files)
         {
             if (files == null || files.Length == 0)
@@ -767,8 +1163,7 @@ namespace Versionator.Editor
             if (branchIdx < 0 || branchIdx >= branches.Count)
                 return false;
 
-            string branchName = branches[branchIdx];
-            return SwitchToBranchByName(branchName);
+            return SwitchToBranchByName(branches[branchIdx]);
         }
 
         public static bool SwitchToBranchByName(string branchName)
@@ -796,7 +1191,6 @@ namespace Versionator.Editor
             return Path.Combine(ProjectRootPath, gitFileStatus.path);
         }
 
-        /// <summary> Cached check for git CLI availability (avoids spawning git on every asset import) </summary>
         public static bool HasGitCommandLineInstalled()
         {
             if (_hasGitInstalled.HasValue)

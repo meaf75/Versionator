@@ -23,6 +23,7 @@
         <ui:VisualElement name="tabs" class="tabs-bar">
             <ui:Button text="Changes" name="tab-changes" focusable="true" class="tab-button selected-tab" />
             <ui:Button text="Commits" name="tab-commits" tabindex="1" class="tab-button" />
+            <ui:Button text="Locks (LFS)" name="tab-locks" tabindex="2" class="tab-button" />
         </ui:VisualElement>
 
         <ui:VisualElement name="tab-content" class="tab-content">
@@ -31,6 +32,7 @@
 
         <ui:VisualElement name="status-bar" class="status-bar">
             <ui:Label text="Ready" name="label-status-bar" display-tooltip-when-elided="true" class="status-bar-text" />
+            <ui:Label text="" name="label-busy-indicator" class="busy-badge display-none" />
         </ui:VisualElement>
     </ui:VisualElement>
 </ui:UXML>

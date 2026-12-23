@@ -1,0 +1,13 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:uie="UnityEditor.UIElements" editor-extension-mode="False">
+    <Style src="project://database/Packages/com.meaf75.versionator/Templates/USS/TabGitLocks.uss?fileID=7433441132597879392&amp;guid=dbbe3ca1e77b8ab448587210799de762&amp;type=3#TabGitLocks" />
+    <ui:VisualElement class="lock-row">
+        <ui:VisualElement class="lock-row-left">
+            <ui:Label text="LOCKED" name="lock-badge" class="lock-badge lock-badge-other" />
+            <ui:Label text="" display-tooltip-when-elided="true" name="lock-path" class="lock-path" />
+        </ui:VisualElement>
+        <ui:VisualElement class="lock-row-right">
+            <ui:Label text="" display-tooltip-when-elided="true" name="lock-owner" class="lock-owner" />
+            <ui:Button text="Unlock" name="lock-unlock" class="small-btn" />
+        </ui:VisualElement>
+    </ui:VisualElement>
+</ui:UXML>

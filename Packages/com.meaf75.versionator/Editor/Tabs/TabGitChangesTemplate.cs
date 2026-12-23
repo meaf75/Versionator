@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -9,26 +10,52 @@ namespace Versionator.Editor.Tabs
 {
     public static class TabGitChangesTemplate
     {
+        private static readonly List<string> FilterOptions = new List<string>
+        {
+            "All",
+            "Modified",
+            "New",
+            "Deleted",
+            "Conflicts",
+            "Scenes (.unity)",
+            "Scripts (.cs)",
+            "Prefabs (.prefab)"
+        };
+
         private static Button buttonAll;
         private static Button buttonNone;
         private static Button buttonPull;
         private static Button buttonFetch;
         private static Button buttonSave;
+        private static Button buttonStash;
+        private static Button buttonPopStash;
+        private static Button buttonUndoCommit;
         private static Button buttonCommitSelected;
         private static Button buttonCommitAndPush;
         private static Button buttonPushCommits;
 
         private static TextField textFieldCommit;
+        private static TextField textFieldSearch;
+        private static DropdownField dropdownFilter;
+        private static Toggle toggleGroupMeta;
+
         private static Label labelSelectedCount;
         private static Label labelEmptyState;
-
         private static ListView listViewContainer;
 
         private static bool isFocusedTextField;
 
         private static int commitsAhead;
         private static int commitsBehind;
+        private static int stashCount;
         private static string branchUpstream = "";
+
+        private static string searchQuery = "";
+        private static string activeFilter = "All";
+        private static bool groupMeta = true;
+
+        private static List<int> filteredSourceIndices = new List<int>();
+        private static List<GitFileStatus> visibleItems = new List<GitFileStatus>();
 
         private const string TextfieldCommitId = "textfield-commit";
 
@@ -39,9 +66,12 @@ namespace Versionator.Editor.Tabs
             var template = uiAsset.Instantiate();
             container.Add(template);
 
+            groupMeta = EditorPrefs.GetBool(Versionator.PREF_KEY_GROUP_META, true);
+
             LoadData();
             RegisterElements(template);
             SetupTemplateElements(template);
+            RebuildFilteredList();
             UpdateElementsBySelections();
 
             return template;
@@ -49,9 +79,9 @@ namespace Versionator.Editor.Tabs
 
         private static void LoadData()
         {
-            // Always reset before parsing (fixes stale Pull/Push counts)
             commitsAhead = 0;
             commitsBehind = 0;
+            stashCount = 0;
             branchUpstream = "";
 
             if (Versionator.isDetachedHead)
@@ -61,16 +91,25 @@ namespace Versionator.Editor.Tabs
             commitsAhead = ab.ahead;
             commitsBehind = ab.behind;
             branchUpstream = ab.upstream;
+            stashCount = Versionator.GetStashCount();
         }
 
         private static void RegisterElements(VisualElement root)
         {
             textFieldCommit = root.Q<TextField>(TextfieldCommitId);
+            textFieldSearch = root.Q<TextField>("textfield-search");
+            dropdownFilter = root.Q<DropdownField>("dropdown-filter");
+            toggleGroupMeta = root.Q<Toggle>("toggle-group-meta");
+
             labelSelectedCount = root.Q<Label>("label-selected-count");
             labelEmptyState = root.Q<Label>("label-empty-state");
+
             buttonAll = root.Q<Button>("button-all");
             buttonNone = root.Q<Button>("button-none");
             buttonSave = root.Q<Button>("button-save");
+            buttonStash = root.Q<Button>("button-stash");
+            buttonPopStash = root.Q<Button>("button-pop-stash");
+            buttonUndoCommit = root.Q<Button>("button-undo-commit");
             buttonPushCommits = root.Q<Button>("button-push-staged");
             buttonCommitSelected = root.Q<Button>("button-commit");
             buttonCommitAndPush = root.Q<Button>("button-commit-push");
@@ -81,9 +120,12 @@ namespace Versionator.Editor.Tabs
 
         private static void SetupTemplateElements(VisualElement container)
         {
-            buttonAll?.RegisterCallback<ClickEvent>(_ => SelectAllListElements(true));
-            buttonNone?.RegisterCallback<ClickEvent>(_ => SelectAllListElements(false));
+            buttonAll?.RegisterCallback<ClickEvent>(_ => SelectVisibleElements(true));
+            buttonNone?.RegisterCallback<ClickEvent>(_ => SelectVisibleElements(false));
             buttonSave?.RegisterCallback<ClickEvent>(_ => OnPressSaveAndRefresh());
+            buttonStash?.RegisterCallback<ClickEvent>(_ => OnPressStash());
+            buttonPopStash?.RegisterCallback<ClickEvent>(_ => OnPressPopStash());
+            buttonUndoCommit?.RegisterCallback<ClickEvent>(_ => OnPressUndoLastCommit());
             buttonPull?.RegisterCallback<ClickEvent>(_ => OnPressPull());
             buttonFetch?.RegisterCallback<ClickEvent>(_ => OnPressFetch());
             buttonCommitSelected?.RegisterCallback<ClickEvent>(_ => OnPressCommitSelected(false));
@@ -108,19 +150,62 @@ namespace Versionator.Editor.Tabs
                     textFieldCommit.SetValueWithoutNotify(savedDraft);
             }
 
+            if (textFieldSearch != null)
+            {
+                textFieldSearch.SetValueWithoutNotify(searchQuery);
+                textFieldSearch.RegisterCallback<FocusInEvent>(_ => isFocusedTextField = true);
+                textFieldSearch.RegisterCallback<FocusOutEvent>(_ => isFocusedTextField = false);
+                textFieldSearch.RegisterValueChangedCallback(evt =>
+                {
+                    searchQuery = evt.newValue ?? "";
+                    RebuildFilteredList();
+                    UpdateElementsBySelections();
+                });
+            }
+
+            if (dropdownFilter != null)
+            {
+                dropdownFilter.choices = FilterOptions;
+                if (!FilterOptions.Contains(activeFilter))
+                    activeFilter = "All";
+                dropdownFilter.SetValueWithoutNotify(activeFilter);
+                dropdownFilter.RegisterValueChangedCallback(evt =>
+                {
+                    activeFilter = evt.newValue ?? "All";
+                    RebuildFilteredList();
+                    UpdateElementsBySelections();
+                });
+            }
+
+            if (toggleGroupMeta != null)
+            {
+                toggleGroupMeta.SetValueWithoutNotify(groupMeta);
+                toggleGroupMeta.RegisterValueChangedCallback(evt =>
+                {
+                    groupMeta = evt.newValue;
+                    EditorPrefs.SetBool(Versionator.PREF_KEY_GROUP_META, groupMeta);
+                    RebuildFilteredList();
+                    UpdateElementsBySelections();
+                });
+            }
+
             container.RegisterCallback<KeyDownEvent>(UpdateSelections, TrickleDown.TrickleDown);
 
             if (listViewContainer != null)
             {
                 listViewContainer.fixedItemHeight = 23;
                 listViewContainer.makeItem = FileStatusTemplate.MakeItem;
-                listViewContainer.bindItem = (e, i) =>
+                listViewContainer.bindItem = (e, visibleIdx) =>
                 {
-                    if (i < 0 || i >= Versionator.filesStatus.Count)
+                    if (visibleIdx < 0 || visibleIdx >= filteredSourceIndices.Count)
+                        return;
+
+                    int sourceIdx = filteredSourceIndices[visibleIdx];
+                    if (sourceIdx < 0 || sourceIdx >= Versionator.filesStatus.Count)
                         return;
 
                     FileStatusTemplate.BindProperties properties;
-                    void Callback(ChangeEvent<bool> evt) => OnClickFileToggle(i);
+                    void Callback(ChangeEvent<bool> evt) => OnClickFileToggle(sourceIdx);
                     void OnClickResolve(int idx)
                     {
                         if (idx >= 0 && idx < Versionator.filesStatus.Count)
@@ -128,24 +213,84 @@ namespace Versionator.Editor.Tabs
                     }
 
                     properties.Target = e;
-                    properties.Idx = i;
-                    properties.gitFileStatus = Versionator.filesStatus[i];
+                    properties.Idx = sourceIdx;
+                    properties.gitFileStatus = Versionator.filesStatus[sourceIdx];
                     properties.OnClickToogleFile = Callback;
                     properties.OnClickShowInExplorer = ShowInExplorer;
                     properties.OnClickPingFile = PingFile;
                     properties.OnClickRevertFiles = RevertFiles;
                     properties.OnClickResolveMergeError = OnClickResolve;
+                    properties.OnClickCopyPath = CopyPath;
+                    properties.OnClickToggleLock = ToggleLock;
 
                     FileStatusTemplate.BindItem(properties);
                 };
-                listViewContainer.itemsSource = Versionator.filesStatus;
+                listViewContainer.itemsSource = visibleItems;
             }
+
+            Versionator.OnBusyStateChanged -= RefreshSyncButtons;
+            Versionator.OnBusyStateChanged += RefreshSyncButtons;
 
             RefreshSyncButtons();
         }
 
+        private static void RebuildFilteredList()
+        {
+            filteredSourceIndices.Clear();
+            visibleItems.Clear();
+
+            var all = Versionator.filesStatus ?? new List<GitFileStatus>();
+            var presentPaths = new HashSet<string>(all.Select(f => f.path), StringComparer.OrdinalIgnoreCase);
+            string query = (searchQuery ?? "").Trim();
+
+            for (int i = 0; i < all.Count; i++)
+            {
+                var item = all[i];
+
+                // Group .meta: hide redundant .meta row if its parent asset is also in the list
+                if (groupMeta && item.path.EndsWith(".meta", StringComparison.OrdinalIgnoreCase))
+                {
+                    string parentPath = item.path.Substring(0, item.path.Length - 5);
+                    if (presentPaths.Contains(parentPath))
+                        continue;
+                }
+
+                if (!MatchesFilter(item, activeFilter))
+                    continue;
+
+                if (!string.IsNullOrEmpty(query) && item.path.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+
+                filteredSourceIndices.Add(i);
+                visibleItems.Add(item);
+            }
+
+            if (listViewContainer != null)
+            {
+                listViewContainer.itemsSource = visibleItems;
+                listViewContainer.Rebuild();
+            }
+        }
+
+        private static bool MatchesFilter(GitFileStatus item, string filter)
+        {
+            return filter switch
+            {
+                "Modified" => item.statusType == StatusType.MODIFIED,
+                "New" => item.statusType == StatusType.NEW,
+                "Deleted" => item.statusType == StatusType.DELETED,
+                "Conflicts" => item.isMergeError,
+                "Scenes (.unity)" => item.path.EndsWith(".unity", StringComparison.OrdinalIgnoreCase) || item.path.EndsWith(".unity.meta", StringComparison.OrdinalIgnoreCase),
+                "Scripts (.cs)" => item.path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) || item.path.EndsWith(".cs.meta", StringComparison.OrdinalIgnoreCase),
+                "Prefabs (.prefab)" => item.path.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase) || item.path.EndsWith(".prefab.meta", StringComparison.OrdinalIgnoreCase),
+                _ => true
+            };
+        }
+
         private static void RefreshSyncButtons()
         {
+            bool busy = Versionator.isBusy;
+
             if (buttonPull != null)
             {
                 buttonPull.text = commitsBehind > 0 ? $"Pull ({commitsBehind})" : "Pull";
@@ -154,8 +299,11 @@ namespace Versionator.Editor.Tabs
                     : commitsBehind > 0
                         ? $"{commitsBehind} {(commitsBehind == 1 ? "commit" : "commits")} behind {branchUpstream}"
                         : "Pull latest changes from remote";
-                buttonPull.SetEnabled(!Versionator.isDetachedHead);
+                buttonPull.SetEnabled(!Versionator.isDetachedHead && !busy);
             }
+
+            if (buttonFetch != null)
+                buttonFetch.SetEnabled(!busy);
 
             if (buttonPushCommits != null)
             {
@@ -165,7 +313,32 @@ namespace Versionator.Editor.Tabs
                 buttonPushCommits.tooltip = commitsAhead > 0
                     ? $"Push {commitsAhead} local {(commitsAhead == 1 ? "commit" : "commits")} to remote"
                     : "Publish branch to remote";
+                buttonPushCommits.SetEnabled(!busy && !Versionator.isDetachedHead);
             }
+
+            if (buttonUndoCommit != null)
+            {
+                bool canUndo = commitsAhead > 0 && !Versionator.isDetachedHead;
+                buttonUndoCommit.EnableInClassList(VersionatorWindow.Classes.DisplayNoneClass, !canUndo);
+                buttonUndoCommit.SetEnabled(canUndo && !busy);
+            }
+
+            if (buttonStash != null)
+            {
+                int total = Versionator.filesStatus?.Count ?? 0;
+                buttonStash.SetEnabled(total > 0 && !busy);
+            }
+
+            if (buttonPopStash != null)
+            {
+                buttonPopStash.EnableInClassList(VersionatorWindow.Classes.DisplayNoneClass, stashCount == 0);
+                buttonPopStash.text = $"Pop ({stashCount})";
+                buttonPopStash.SetEnabled(stashCount > 0 && !busy);
+            }
+
+            bool hasSelected = visibleItems.Any(f => f.isSelected);
+            buttonCommitSelected?.SetEnabled(hasSelected && !Versionator.isDetachedHead && !busy);
+            buttonCommitAndPush?.SetEnabled(hasSelected && !Versionator.isDetachedHead && !busy);
         }
 
         private static void UpdateSelections(KeyDownEvent evt)
@@ -173,76 +346,84 @@ namespace Versionator.Editor.Tabs
             if (listViewContainer == null)
                 return;
 
-            var selectedIndices = listViewContainer.selectedIndices.ToArray();
-            if (evt.keyCode != KeyCode.Space || isFocusedTextField || selectedIndices.Length == 0)
+            var selectedRows = listViewContainer.selectedIndices.ToArray();
+            if (evt.keyCode != KeyCode.Space || isFocusedTextField || selectedRows.Length == 0)
                 return;
 
             var filesStatus = Versionator.filesStatus;
-            if (selectedIndices.Length > 1)
-            {
-                int selectedCount = selectedIndices
-                    .Where(idx => idx >= 0 && idx < filesStatus.Count)
-                    .Count(idx => filesStatus[idx].isSelected);
-                bool targetState = selectedCount != selectedIndices.Length;
+            var sourceIds = selectedRows
+                .Where(r => r >= 0 && r < filteredSourceIndices.Count)
+                .Select(r => filteredSourceIndices[r])
+                .Where(id => id >= 0 && id < filesStatus.Count)
+                .ToArray();
 
-                foreach (var idx in selectedIndices)
+            if (sourceIds.Length == 0)
+                return;
+
+            if (sourceIds.Length > 1)
+            {
+                int checkedCount = sourceIds.Count(id => filesStatus[id].isSelected);
+                bool targetState = checkedCount != sourceIds.Length;
+                foreach (var id in sourceIds)
                 {
-                    if (idx < 0 || idx >= filesStatus.Count) continue;
-                    var item = filesStatus[idx];
+                    var item = filesStatus[id];
                     item.isSelected = targetState;
-                    filesStatus[idx] = item;
+                    filesStatus[id] = item;
                 }
             }
             else
             {
-                int idx = selectedIndices[0];
-                if (idx >= 0 && idx < filesStatus.Count)
-                {
-                    var item = filesStatus[idx];
-                    item.isSelected = !item.isSelected;
-                    filesStatus[idx] = item;
-                }
+                int id = sourceIds[0];
+                var item = filesStatus[id];
+                item.isSelected = !item.isSelected;
+                filesStatus[id] = item;
             }
 
-            listViewContainer.RefreshItems();
+            RebuildFilteredList();
             UpdateElementsBySelections();
         }
 
         private static void UpdateElementsBySelections()
         {
-            var filesStatus = Versionator.filesStatus ?? new List<GitFileStatus>();
-            int selectedCount = filesStatus.Count(f => f.isSelected);
-            int totalCount = filesStatus.Count;
+            int visibleCount = visibleItems.Count;
+            int totalCount = Versionator.filesStatus?.Count ?? 0;
+            int selectedCount = visibleItems.Count(f => f.isSelected);
 
             string selWord = selectedCount == 1 ? "file" : "files";
-            string totWord = totalCount == 1 ? "file" : "files";
-
             if (labelSelectedCount != null)
-                labelSelectedCount.text = $"{selectedCount} {selWord} selected  •  {totalCount} {totWord} changed";
+            {
+                labelSelectedCount.text = visibleCount == totalCount
+                    ? $"{selectedCount} {selWord} selected  •  {totalCount} changed"
+                    : $"{selectedCount} selected  •  {visibleCount}/{totalCount} shown";
+            }
 
             if (labelEmptyState != null)
-                labelEmptyState.EnableInClassList(VersionatorWindow.Classes.DisplayNoneClass, totalCount > 0);
+            {
+                labelEmptyState.EnableInClassList(VersionatorWindow.Classes.DisplayNoneClass, visibleCount > 0);
+                labelEmptyState.text = totalCount == 0
+                    ? "Working tree clean — no local changes."
+                    : "No files match your current search/filter.";
+            }
 
-            bool canCommit = selectedCount > 0 && !Versionator.isDetachedHead;
-            buttonCommitSelected?.SetEnabled(canCommit);
-            buttonCommitAndPush?.SetEnabled(canCommit);
-            buttonAll?.SetEnabled(totalCount > 0);
-            buttonNone?.SetEnabled(selectedCount > 0);
-
+            buttonAll?.SetEnabled(visibleCount > 0 && !Versionator.isBusy);
+            buttonNone?.SetEnabled(selectedCount > 0 && !Versionator.isBusy);
             RefreshSyncButtons();
         }
 
-        private static void SelectAllListElements(bool select)
+        private static void SelectVisibleElements(bool select)
         {
             var filesStatus = Versionator.filesStatus;
-            for (var i = 0; i < filesStatus.Count; i++)
+            foreach (int sourceIdx in filteredSourceIndices)
             {
-                var item = filesStatus[i];
+                if (sourceIdx < 0 || sourceIdx >= filesStatus.Count)
+                    continue;
+
+                var item = filesStatus[sourceIdx];
                 item.isSelected = select;
-                filesStatus[i] = item;
+                filesStatus[sourceIdx] = item;
             }
 
-            listViewContainer?.RefreshItems();
+            RebuildFilteredList();
             UpdateElementsBySelections();
         }
 
@@ -251,8 +432,7 @@ namespace Versionator.Editor.Tabs
             if (source == null)
                 return null;
 
-            TextField txtField = source.Q<TextField>(TextfieldCommitId);
-            return txtField?.value;
+            return source.Q<TextField>(TextfieldCommitId)?.value;
         }
 
         #region Git operations
@@ -264,28 +444,73 @@ namespace Versionator.Editor.Tabs
             RefreshTemplate();
         }
 
-        private static void OnPressPull()
+        private static async void OnPressPull()
         {
-            Versionator.PullCurrentBranch();
+            if (Versionator.isBusy) return;
+            await Versionator.PullCurrentBranchAsync();
             RefreshTemplate();
         }
 
-        private static void OnPressFetch()
+        private static async void OnPressFetch()
         {
-            Versionator.FetchAll();
+            if (Versionator.isBusy) return;
+            await Versionator.FetchAllAsync();
             RefreshTemplate();
         }
 
-        private static void OnPressCommitSelected(bool pushAfter)
+        private static async void OnPressStash()
         {
+            if (Versionator.isBusy) return;
+            string note = textFieldCommit != null && !string.IsNullOrWhiteSpace(textFieldCommit.value)
+                ? textFieldCommit.value.Trim()
+                : $"WIP {DateTime.Now:yyyy-MM-dd HH:mm}";
+
+            bool confirm = EditorUtility.DisplayDialog(
+                "Stash Changes",
+                $"Save all current changes (including untracked files) to stash as:\n\n\"{note}\"\n\nYour working tree will become clean.",
+                "Stash",
+                "Cancel");
+            if (!confirm) return;
+
+            if (await Versionator.StashSaveAsync(note) && textFieldCommit != null)
+                textFieldCommit.SetValueWithoutNotify("");
+
+            RefreshTemplate();
+        }
+
+        private static async void OnPressPopStash()
+        {
+            if (Versionator.isBusy) return;
+            await Versionator.StashPopAsync();
+            RefreshTemplate();
+        }
+
+        private static async void OnPressUndoLastCommit()
+        {
+            if (Versionator.isBusy) return;
+            bool confirm = EditorUtility.DisplayDialog(
+                "Undo Last Commit (soft)",
+                "This undoes your latest unpushed commit.\n\nAll file changes remain intact in your Changes list.",
+                "Undo Commit",
+                "Cancel");
+            if (!confirm) return;
+
+            await Versionator.UndoLastCommitSoftAsync();
+            RefreshTemplate();
+        }
+
+        private static async void OnPressCommitSelected(bool pushAfter)
+        {
+            if (Versionator.isBusy) return;
+
             if (Versionator.isDetachedHead)
             {
                 EditorUtility.DisplayDialog("Detached HEAD", "Please switch to a local branch before committing.", "OK");
                 return;
             }
 
-            var filesSelected = Versionator.filesStatus.Where(f => f.isSelected).ToArray();
-            if (filesSelected.Length == 0)
+            var visibleSelected = visibleItems.Where(f => f.isSelected).ToArray();
+            if (visibleSelected.Length == 0)
             {
                 Versionator.SetStatus("Select at least one file to commit.", true);
                 VersionatorWindow.UpdateHeaderSyncAndStatus();
@@ -301,10 +526,13 @@ namespace Versionator.Editor.Tabs
                 return;
             }
 
+            // Auto-include sibling .meta files when Group .meta is enabled
+            var filesToStage = Versionator.ExpandWithSiblingMeta(visibleSelected, groupMeta);
+
             if (pushAfter)
                 Versionator.SaveProject();
 
-            if (!Versionator.AddFilesToStage(filesSelected))
+            if (!Versionator.AddFilesToStage(filesToStage))
             {
                 VersionatorWindow.UpdateHeaderSyncAndStatus();
                 return;
@@ -320,14 +548,15 @@ namespace Versionator.Editor.Tabs
                 textFieldCommit.SetValueWithoutNotify("");
 
             if (pushAfter)
-                Versionator.PushCommits();
+                await Versionator.PushCommitsAsync();
 
             RefreshTemplate();
         }
 
-        private static void PushCommits()
+        private static async void PushCommits()
         {
-            Versionator.PushCommits();
+            if (Versionator.isBusy) return;
+            await Versionator.PushCommitsAsync();
             RefreshTemplate();
         }
 
@@ -335,11 +564,7 @@ namespace Versionator.Editor.Tabs
         {
             Versionator.RefreshFilesStatus();
             LoadData();
-            if (listViewContainer != null)
-            {
-                listViewContainer.itemsSource = Versionator.filesStatus;
-                listViewContainer.Rebuild();
-            }
+            RebuildFilteredList();
             UpdateElementsBySelections();
             VersionatorWindow.UpdateHeaderSyncAndStatus();
         }
@@ -348,16 +573,22 @@ namespace Versionator.Editor.Tabs
 
         #region FileStatusTemplateCallbacks
 
-        private static void OnClickFileToggle(int idx)
+        private static void OnClickFileToggle(int sourceIdx)
         {
-            if (idx < 0 || idx >= Versionator.filesStatus.Count)
+            if (sourceIdx < 0 || sourceIdx >= Versionator.filesStatus.Count)
                 return;
 
-            var item = Versionator.filesStatus[idx];
+            var item = Versionator.filesStatus[sourceIdx];
             item.isSelected = !item.isSelected;
-            Versionator.filesStatus[idx] = item;
+            Versionator.filesStatus[sourceIdx] = item;
 
-            listViewContainer?.RefreshItem(idx);
+            int visibleIdx = filteredSourceIndices.IndexOf(sourceIdx);
+            if (visibleIdx >= 0 && visibleIdx < visibleItems.Count)
+            {
+                visibleItems[visibleIdx] = item;
+                listViewContainer?.RefreshItem(visibleIdx);
+            }
+
             UpdateElementsBySelections();
         }
 
@@ -369,47 +600,98 @@ namespace Versionator.Editor.Tabs
                 EditorGUIUtility.PingObject(asset);
         }
 
-        private static void ShowInExplorer(int idx)
+        private static void ShowInExplorer(int sourceIdx)
         {
-            if (idx < 0 || idx >= Versionator.filesStatus.Count)
+            if (sourceIdx < 0 || sourceIdx >= Versionator.filesStatus.Count)
                 return;
 
-            EditorUtility.RevealInFinder(Versionator.filesStatus[idx].GetFullPath());
+            EditorUtility.RevealInFinder(Versionator.filesStatus[sourceIdx].GetFullPath());
+        }
+
+        private static void CopyPath(int sourceIdx)
+        {
+            if (sourceIdx < 0 || sourceIdx >= Versionator.filesStatus.Count)
+                return;
+
+            GUIUtility.systemCopyBuffer = Versionator.filesStatus[sourceIdx].path;
+            Versionator.SetStatus($"Copied path: {Versionator.filesStatus[sourceIdx].path}");
+            VersionatorWindow.UpdateHeaderSyncAndStatus();
+        }
+
+        private static async void ToggleLock(int sourceIdx)
+        {
+            if (Versionator.isBusy || sourceIdx < 0 || sourceIdx >= Versionator.filesStatus.Count)
+                return;
+
+            string path = Versionator.filesStatus[sourceIdx].path;
+            if (Versionator.TryGetLock(path, out var existing))
+            {
+                if (!existing.isMine)
+                {
+                    bool force = EditorUtility.DisplayDialog(
+                        "Force Unlock",
+                        $"'{path}' is locked by {existing.owner}.\n\nForce unlocking could cause a conflict. Continue?",
+                        "Force Unlock",
+                        "Cancel");
+                    if (!force) return;
+                }
+
+                await Versionator.UnlockFileAsync(path, !existing.isMine);
+            }
+            else
+            {
+                await Versionator.LockFileAsync(path);
+            }
+
+            RefreshTemplate();
         }
 
         private static void PingFile(DropdownMenuAction aStatus)
         {
-            var idx = (int)aStatus.userData;
-            if (idx < 0 || idx >= Versionator.filesStatus.Count)
+            var sourceIdx = (int)aStatus.userData;
+            if (sourceIdx < 0 || sourceIdx >= Versionator.filesStatus.Count)
                 return;
 
-            var obj = EditorGUIUtility.Load(Versionator.filesStatus[idx].path);
+            var obj = EditorGUIUtility.Load(Versionator.filesStatus[sourceIdx].path);
             if (obj != null)
                 EditorGUIUtility.PingObject(obj);
         }
 
         private static async void RevertFiles(DropdownMenuAction aStatus)
         {
-            int selectedIdx = (int)aStatus.userData;
-            var selectedIndices = listViewContainer != null
-                ? listViewContainer.selectedIndices.Where(i => i >= 0 && i < Versionator.filesStatus.Count).ToList()
-                : new List<int>();
+            int clickedSourceIdx = (int)aStatus.userData;
+            var selectedSourceIds = new List<int>();
 
-            if (!selectedIndices.Contains(selectedIdx))
+            if (listViewContainer != null)
             {
-                selectedIndices.Clear();
-                if (selectedIdx >= 0 && selectedIdx < Versionator.filesStatus.Count)
+                foreach (int visIdx in listViewContainer.selectedIndices)
                 {
-                    selectedIndices.Add(selectedIdx);
-                    listViewContainer?.SetSelection(selectedIndices);
-                    await Task.Yield();
+                    if (visIdx >= 0 && visIdx < filteredSourceIndices.Count)
+                        selectedSourceIds.Add(filteredSourceIndices[visIdx]);
                 }
             }
 
-            if (selectedIndices.Count == 0)
+            if (!selectedSourceIds.Contains(clickedSourceIdx))
+            {
+                selectedSourceIds.Clear();
+                if (clickedSourceIdx >= 0 && clickedSourceIdx < Versionator.filesStatus.Count)
+                {
+                    selectedSourceIds.Add(clickedSourceIdx);
+                    int visIdx = filteredSourceIndices.IndexOf(clickedSourceIdx);
+                    if (visIdx >= 0)
+                    {
+                        listViewContainer?.SetSelection(new[] { visIdx });
+                        await Task.Yield();
+                    }
+                }
+            }
+
+            if (selectedSourceIds.Count == 0)
                 return;
 
-            var files = selectedIndices.Select(i => Versionator.filesStatus[i]).ToArray();
+            var files = selectedSourceIds.Select(i => Versionator.filesStatus[i]).ToArray();
+            files = Versionator.ExpandWithSiblingMeta(files, groupMeta);
+
             string msg = $"Revert {files.Length} {(files.Length == 1 ? "file" : "files")}? Local changes will be lost:\n\n{string.Join("\n", files.Select(f => f.path))}";
             if (!EditorUtility.DisplayDialog("Revert files", msg, "Revert", "Cancel"))
                 return;
