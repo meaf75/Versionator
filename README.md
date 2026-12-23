@@ -4,11 +4,13 @@
 
 <br>
 
+<!--
 <a href="https://u3d.as/3aVX">
     <img src="./.github/asset-store.webp" width="300">
 </a>
 
 <br>
+-->
 
 Git integration for Unity projects, all basic tools inside the editor
 
@@ -35,16 +37,15 @@ Unchecked means To Do
 - [x] Draw status icon on files with modifications or tracked by git
 - [x] Private ssh key support
 - [x] Draw icon for ignored files/folders
-- [ ] Merge tool or open X file with the script editor assigned in preferences
-- [ ] LSF support
-- [ ] Git Stash & Git stash pop/apply
+- [x] LSF support
+- [x] Git Stash & Git stash pop/apply
 
 # Table of content
 - [Requirements](#requirements)
 - [Installation](#installation)
-    - [From git Url](#from-a-git-url)
+    - [From git Url](#from-a-git-url-recommended)
     - [From this repo](#from-this-repo)
-    - [From unity store](#from-unity-asset-store-🤞)
+    <!-- - [From unity store](#from-unity-asset-store-) -->
 - [Instructions](#instructions)
     - [Configuration](#configuration)
     - [Versionator window](#versionator-window)
@@ -74,13 +75,16 @@ https://github.com/meaf75/Versionator.git?path=/Packages/com.meaf75.versionator
 ## From this repo
 Copy the content of this repository located at [Packages/com.meaf75.versionator](./Packages/com.meaf75.versionator) inside your `Packages` directory in your unity project.
 
-## From unity asset store 🤞
+<!--
+## From unity asset store 🫩
 
 <a href="https://u3d.as/3aVX">
     <img src="./.github/asset-store.webp" width="300">
 </a>
 
 </br></br>
+
+-->
 
 <div class="page-break"></div>
 
